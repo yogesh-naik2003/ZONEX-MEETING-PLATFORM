@@ -19,6 +19,11 @@ export default function History() {
 
     const [openSnackbar, setOpenSnackbar] = useState(false);
     const [errorMsg, setErrorMsg] = useState("");
+    const dateFormatter = new Intl.DateTimeFormat(undefined, {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric"
+    });
 
     const routeTo = useNavigate();
 
@@ -37,16 +42,7 @@ export default function History() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [])
 
-    let formatDate = (dateString) => {
-
-        const date = new Date(dateString);
-        const day = date.getDate().toString().padStart(2, "0");
-        const month = (date.getMonth() + 1).toString().padStart(2, "0")
-        const year = date.getFullYear();
-
-        return `${day}/${month}/${year}`
-
-    }
+    const formatDate = (dateString) => dateFormatter.format(new Date(dateString));
 
     return (
         <Box sx={{ minHeight: '100vh', bgcolor: '#0f0f13', color: 'white', p: { xs: 2, md: 4 } }}>

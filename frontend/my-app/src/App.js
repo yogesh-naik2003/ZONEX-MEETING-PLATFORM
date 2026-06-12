@@ -28,7 +28,8 @@ function App() {
 
             <Route path='/home' element={<HomeComponent />} />
             <Route path='/history' element={<ProtectedHistory />} />
-            <Route path='/:url' element={<ProtectedVideoMeet />} />
+            <Route path='/meet/:url' element={<ProtectedVideoMeet />} />
+            <Route path='/meet' element={<ProtectedVideoMeet />} />
           </Routes>
         </AuthProvider>
 

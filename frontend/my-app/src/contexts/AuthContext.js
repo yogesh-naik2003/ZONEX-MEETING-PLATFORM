@@ -1,5 +1,5 @@
 import axios from "axios";
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import server from "../environment";
 
@@ -24,6 +24,34 @@ export const AuthProvider = ({ children }) => {
 
 
     const router = useNavigate();
+
+    useEffect(() => {
+        const responseInterceptor = client.interceptors.response.use(
+            (response) => response,
+            async (error) => {
+                const status = error.response?.status;
+
+                if (status === 401) {
+                    localStorage.removeItem("token");
+                    localStorage.removeItem("username");
+
+                    try {
+                        await client.post("/logout");
+                    } catch (logoutError) {
+                        console.log(logoutError);
+                    } finally {
+                        router("/auth");
+                    }
+                }
+
+                return Promise.reject(error);
+            }
+        );
+
+        return () => {
+            client.interceptors.response.eject(responseInterceptor);
+        };
+    }, [router]);
 
     const handleRegister = async (name, username, password) => {
         try {
@@ -52,6 +80,7 @@ export const AuthProvider = ({ children }) => {
             if (request.status === HTTP_OK) {
                 // Set a dummy flag so withAuth() allows us to access protected routes
                 localStorage.setItem("token", "cookie-active");
+                localStorage.setItem("username", username);
                 router("/home")
             }
         } catch (err) {
@@ -67,7 +96,41 @@ export const AuthProvider = ({ children }) => {
         } finally {
             // Clear the dummy flag when logging out
             localStorage.removeItem("token");
+            localStorage.removeItem("username");
             router("/auth");
+        }
+    }
+
+    const getUserProfile = async () => {
+        try {
+            let request = await client.get("/profile");
+            return request.data;
+        } catch (err) {
+            throw err;
+        }
+    }
+
+    const changePassword = async (currentPassword, newPassword) => {
+        try {
+            let request = await client.post("/change_password", {
+                currentPassword,
+                newPassword
+            });
+            return request.data;
+        } catch (err) {
+            throw err;
+        }
+    }
+
+    const changeUsername = async (currentPassword, newUsername) => {
+        try {
+            let request = await client.post("/change_username", {
+                currentPassword,
+                newUsername
+            });
+            return request.data;
+        } catch (err) {
+            throw err;
         }
     }
 
@@ -94,7 +157,7 @@ export const AuthProvider = ({ children }) => {
 
 
     const data = {
-        userData, setUserData, addToUserHistory, getHistoryOfUser, handleRegister, handleLogin, handleLogout
+        userData, setUserData, addToUserHistory, getHistoryOfUser, getUserProfile, changePassword, changeUsername, handleRegister, handleLogin, handleLogout
     }
 
     return (

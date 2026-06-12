@@ -13,7 +13,7 @@ export default function LandingPage() {
                     <h2>Zonex</h2>
                 </div>
                 <ul className='navList'>
-                    <li><button className="navButton" onClick={() => navigate("/aljk23")}>Join as Guest</button></li>
+                    <li><button className="navButton" onClick={() => navigate("/meet/aljk23")}>Join as Guest</button></li>
                     <li><Link to="/auth" className="navLink">Register</Link></li>
                     <li><Link to="/auth" className="navButton primary">Login</Link></li>
                 </ul>

@@ -13,6 +13,7 @@ import { AuthContext } from '../contexts/AuthContext';
 import { Snackbar } from '@mui/material';
 import { useNavigate } from 'react-router-dom';
 import HomeIcon from '@mui/icons-material/Home';
+import { useForm } from 'react-hook-form';
 
 
 
@@ -52,43 +53,40 @@ const defaultTheme = createTheme({
 });
 
 export default function Authentication() {
-
-    
-
-    const [username, setUsername] = React.useState("");
-    const [password, setPassword] = React.useState("");
-    const [name, setName] = React.useState("");
     const [error, setError] = React.useState("");
     const [message, setMessage] = React.useState("");
     const [isLoading, setIsLoading] = React.useState(false);
-
-
     const [formState, setFormState] = React.useState(0);
 
     const [open, setOpen] = React.useState(false)
 
     const navigate = useNavigate();
+    const { register, handleSubmit, reset } = useForm({
+        defaultValues: {
+            name: "",
+            username: "",
+            password: ""
+        }
+    });
 
     const { handleRegister, handleLogin } = React.useContext(AuthContext);
 
-    let handleAuth = async () => {
+    let handleAuth = async (data) => {
         setIsLoading(true);
         setError("");
         
         try {
             if (formState === 0) {
-
-                await handleLogin(username, password)
+                await handleLogin(data.username, data.password)
             }
             if (formState === 1) {
-                let result = await handleRegister(name, username, password);
+                let result = await handleRegister(data.name, data.username, data.password);
                 console.log(result);
-                setUsername("");
                 setMessage(result);
                 setOpen(true);
                 setError("")
-                setFormState(0)
-                setPassword("")
+                setFormState(0);
+                reset({ name: "", username: "", password: "" });
             }
         } catch (err) {
 
@@ -175,25 +173,24 @@ export default function Authentication() {
                         </Typography>
 
                         <Box sx={{ display: 'flex', gap: 2, mb: 4, width: '100%', justifyContent: 'center' }}>
-                            <Button variant={formState === 0 ? "contained" : "outlined"} onClick={() => { setFormState(0) }} sx={{ borderRadius: 8, px: 4, py: 1 }}>
+                            <Button variant={formState === 0 ? "contained" : "outlined"} onClick={() => { setFormState(0); reset({ name: "", username: "", password: "" }); }} sx={{ borderRadius: 8, px: 4, py: 1 }}>
                                 Sign In
                             </Button>
-                            <Button variant={formState === 1 ? "contained" : "outlined"} onClick={() => { setFormState(1) }} sx={{ borderRadius: 8, px: 4, py: 1 }}>
+                            <Button variant={formState === 1 ? "contained" : "outlined"} onClick={() => { setFormState(1); reset({ name: "", username: "", password: "" }); }} sx={{ borderRadius: 8, px: 4, py: 1 }}>
                                 Sign Up
                             </Button>
                         </Box>
 
-                        <Box component="form" noValidate sx={{ mt: 1 }}>
+                        <Box component="form" noValidate sx={{ mt: 1 }} onSubmit={handleSubmit(handleAuth)}>
                             {formState === 1 ? <TextField
                                 margin="normal"
                                 required
                                 fullWidth
                                 id="username"
                                 label="Full Name"
-                                name="username"
-                                value={name}
+                                name="name"
                                 autoFocus
-                                onChange={(e) => setName(e.target.value)}
+                                {...register("name")}
                             /> : <></>}
 
                             <TextField
@@ -203,9 +200,8 @@ export default function Authentication() {
                                 id="username"
                                 label="Username"
                                 name="username"
-                                value={username}
                                 autoFocus
-                                onChange={(e) => setUsername(e.target.value)}
+                                {...register("username")}
 
                             />
                             <TextField
@@ -214,11 +210,9 @@ export default function Authentication() {
                                 fullWidth
                                 name="password"
                                 label="Password"
-                                value={password}
                                 type="password"
-                                onChange={(e) => setPassword(e.target.value)}
-
                                 id="password"
+                                {...register("password")}
                             />
 
                         <Typography color="error" variant="body2" sx={{ mt: 1, textAlign: 'center' }}>
@@ -226,12 +220,11 @@ export default function Authentication() {
                         </Typography>
 
                             <Button
-                                type="button"
+                                type="submit"
                                 fullWidth
                                 variant="contained"
                                 disabled={isLoading}
                                 sx={{ mt: 4, mb: 2, py: 1.5, fontSize: '1.1rem', boxShadow: '0 4px 15px rgba(217, 117, 0, 0.3)' }}
-                                onClick={handleAuth}
                             >
                             {isLoading ? "Please wait..." : (formState === 0 ? "Login" : "Register")}
                             </Button>

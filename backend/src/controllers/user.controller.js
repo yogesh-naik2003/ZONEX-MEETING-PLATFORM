@@ -72,15 +72,8 @@ const register = async (req, res) => {
 
 
 const getUserHistory = async (req, res) => {
-    const token = req.cookies?.token;
-
-    if (!token) {
-        return res.status(httpStatus.UNAUTHORIZED).json({ message: "Unauthorized" });
-    }
-
     try {
-        const user = await User.findOne({ token: token });
-        const meetings = await Meeting.find({ user_id: user.username })
+        const meetings = await Meeting.find({ user_id: req.user.username })
         res.json(meetings)
     } catch (e) {
         res.json({ message: `Something went wrong ${e}` })
@@ -88,19 +81,11 @@ const getUserHistory = async (req, res) => {
 }
 
 const addToHistory = async (req, res) => {
-    const token = req.cookies?.token;
-
-    if (!token) {
-        return res.status(httpStatus.UNAUTHORIZED).json({ message: "Unauthorized" });
-    }
-    
     const { meeting_code } = req.body;
 
     try {
-        const user = await User.findOne({ token: token });
-
         const newMeeting = new Meeting({
-            user_id: user.username,
+            user_id: req.user.username,
             meetingCode: meeting_code
         })
 
@@ -109,6 +94,86 @@ const addToHistory = async (req, res) => {
         res.status(httpStatus.CREATED).json({ message: "Added code to history" })
     } catch (e) {
         res.json({ message: `Something went wrong ${e}` })
+    }
+}
+
+const getProfile = async (req, res) => {
+    try {
+        return res.status(httpStatus.OK).json({
+            name: req.user.name,
+            username: req.user.username
+        });
+    } catch (e) {
+        return res.status(500).json({ message: `Something went wrong ${e}` });
+    }
+}
+
+const changePassword = async (req, res) => {
+    const { currentPassword, newPassword } = req.body;
+
+    if (!currentPassword || !newPassword) {
+        return res.status(httpStatus.BAD_REQUEST).json({ message: "Current password and new password are required" });
+    }
+
+    if (newPassword.length < 6) {
+        return res.status(httpStatus.BAD_REQUEST).json({ message: "New password must be at least 6 characters" });
+    }
+
+    try {
+        const isPasswordCorrect = await bcrypt.compare(currentPassword, req.user.password);
+
+        if (!isPasswordCorrect) {
+            return res.status(httpStatus.UNAUTHORIZED).json({ message: "Current password is incorrect" });
+        }
+
+        req.user.password = await bcrypt.hash(newPassword, 10);
+        await req.user.save();
+
+        return res.status(httpStatus.OK).json({ message: "Password changed successfully" });
+    } catch (e) {
+        return res.status(500).json({ message: `Something went wrong ${e}` });
+    }
+}
+
+const changeUsername = async (req, res) => {
+    const { currentPassword, newUsername } = req.body;
+
+    if (!currentPassword || !newUsername) {
+        return res.status(httpStatus.BAD_REQUEST).json({ message: "Current password and new username are required" });
+    }
+
+    const cleanedUsername = newUsername.trim();
+
+    if (cleanedUsername.length < 3) {
+        return res.status(httpStatus.BAD_REQUEST).json({ message: "Username must be at least 3 characters" });
+    }
+
+    try {
+        const isPasswordCorrect = await bcrypt.compare(currentPassword, req.user.password);
+        if (!isPasswordCorrect) {
+            return res.status(httpStatus.UNAUTHORIZED).json({ message: "Current password is incorrect" });
+        }
+
+        const existingUser = await User.findOne({ username: cleanedUsername });
+        if (existingUser && existingUser._id.toString() !== req.user._id.toString()) {
+            return res.status(httpStatus.CONFLICT).json({ message: "Username already exists" });
+        }
+
+        const previousUsername = req.user.username;
+        req.user.username = cleanedUsername;
+        await req.user.save();
+
+        await Meeting.updateMany(
+            { user_id: previousUsername },
+            { $set: { user_id: cleanedUsername } }
+        );
+
+        return res.status(httpStatus.OK).json({
+            message: "Username changed successfully",
+            username: cleanedUsername
+        });
+    } catch (e) {
+        return res.status(500).json({ message: `Something went wrong ${e}` });
     }
 }
 
@@ -121,4 +186,4 @@ const logout = async (req, res) => {
     }
 }
 
-export { login, register, getUserHistory, addToHistory, logout }
+export { login, register, getUserHistory, addToHistory, getProfile, changePassword, changeUsername, logout }

@@ -22,7 +22,10 @@ import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import ShuffleIcon from '@mui/icons-material/Shuffle';
 import ShareIcon from '@mui/icons-material/Share';
 import CloseIcon from '@mui/icons-material/Close';
-import { useNavigate, useParams } from 'react-router-dom';
+import PeopleIcon from '@mui/icons-material/People';
+import ShieldIcon from '@mui/icons-material/Shield';
+import PersonOffIcon from '@mui/icons-material/PersonOff';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import server from '../environment';
 
 const serverUrl = server;
@@ -55,7 +58,9 @@ const getEmptyVideoTrack = ({ width = 640, height = 480 } = {}) => {
 
 export default function VideoMeetComponent() {
     const navigate = useNavigate();
+    const location = useLocation();
     const { url } = useParams();
+    const prefillUsername = location.state?.prefillUsername || localStorage.getItem("username") || "";
 
     const socketRef = useRef(null);
     const socketIdRef = useRef(null);
@@ -68,6 +73,7 @@ export default function VideoMeetComponent() {
     const screenStreamRef = useRef(null);
     const isCleaningUpRef = useRef(false);
     const showChatRef = useRef(false);
+    const audioAnalyzersRef = useRef({});
 
     const [videoAvailable, setVideoAvailable] = useState(true);
     const [audioAvailable, setAudioAvailable] = useState(true);
@@ -80,10 +86,16 @@ export default function VideoMeetComponent() {
     const [message, setMessage] = useState("");
     const [newMessages, setNewMessages] = useState(0);
     const [askForUsername, setAskForUsername] = useState(true);
-    const [username, setUsername] = useState("");
+    const [username, setUsername] = useState(prefillUsername);
     const [meetingCode, setMeetingCode] = useState(url || "");
     const [meetingCodeInput, setMeetingCodeInput] = useState(url || "");
     const [videos, setVideos] = useState([]);
+    const [activeSpeakerId, setActiveSpeakerId] = useState("local");
+    const [roomRole, setRoomRole] = useState("guest");
+    const [pendingGuests, setPendingGuests] = useState([]);
+    const [waitingRoom, setWaitingRoom] = useState(false);
+    const [waitingRoomEnabled, setWaitingRoomEnabled] = useState(true);
+    const [showParticipants, setShowParticipants] = useState(false);
     const [notice, setNotice] = useState({ open: false, severity: "info", message: "" });
     const [connectionStatus, setConnectionStatus] = useState("Lobby");
 
@@ -106,6 +118,11 @@ export default function VideoMeetComponent() {
         return "Use 3-64 letters, numbers, hyphens, or underscores.";
     }, [cleanMeetingCode, isMeetingCodeValid, meetingCodeInput]);
 
+    const isUsernameAsMeetingCode = useCallback((code) => {
+        const cleanCode = cleanMeetingCode(code);
+        return Boolean(cleanCode) && cleanCode === prefillUsername;
+    }, [cleanMeetingCode, prefillUsername]);
+
     const getMeetingLink = useCallback((code = meetingCode) => {
         if (typeof window === "undefined") return code;
         return `${window.location.origin}/${code}`;
@@ -123,7 +140,7 @@ export default function VideoMeetComponent() {
 
         setMeetingCode(cleanCode);
         setMeetingCodeInput(cleanCode);
-        navigate(`/${cleanCode}`, { replace: true });
+        navigate(`/meet/${cleanCode}`, { replace: true });
         return true;
     }, [cleanMeetingCode, isMeetingCodeValid, navigate]);
 
@@ -135,6 +152,40 @@ export default function VideoMeetComponent() {
 
     const stopStream = useCallback((stream) => {
         stream?.getTracks().forEach((track) => track.stop());
+    }, []);
+
+    const stopAudioAnalyzers = useCallback(() => {
+        Object.values(audioAnalyzersRef.current).forEach((entry) => {
+            entry?.source?.disconnect?.();
+            entry?.analyser?.disconnect?.();
+            if (entry?.rafId) {
+                cancelAnimationFrame(entry.rafId);
+            }
+        });
+        audioAnalyzersRef.current = {};
+    }, []);
+
+    const createAudioAnalyzer = useCallback((id, stream, onLevel) => {
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContextClass || !stream?.getAudioTracks()?.length) return;
+
+        const audioContext = new AudioContextClass();
+        const analyser = audioContext.createAnalyser();
+        analyser.fftSize = 512;
+        const source = audioContext.createMediaStreamSource(stream);
+        source.connect(analyser);
+        const dataArray = new Uint8Array(analyser.frequencyBinCount);
+        const entry = { audioContext, analyser, source, rafId: null };
+
+        const tick = () => {
+            analyser.getByteFrequencyData(dataArray);
+            const average = dataArray.reduce((sum, value) => sum + value, 0) / dataArray.length;
+            onLevel(id, average);
+            entry.rafId = requestAnimationFrame(tick);
+        };
+
+        audioAnalyzersRef.current[id] = entry;
+        tick();
     }, []);
 
     const ensureFallbackTracks = useCallback((stream) => {
@@ -183,6 +234,12 @@ export default function VideoMeetComponent() {
 
             videoRef.current = updatedVideos;
             return updatedVideos;
+        });
+
+        createAudioAnalyzer(socketId, stream, (speakerId, level) => {
+            if (level > 18) {
+                setActiveSpeakerId(speakerId);
+            }
         });
     }, []);
 
@@ -239,6 +296,11 @@ export default function VideoMeetComponent() {
         const normalizedStream = ensureFallbackTracks(stream);
         localStreamRef.current = normalizedStream;
         setLocalVideoStream(normalizedStream);
+        createAudioAnalyzer("local", normalizedStream, (speakerId, level) => {
+            if (level > 18) {
+                setActiveSpeakerId(speakerId);
+            }
+        });
 
         const [videoTrack] = normalizedStream.getVideoTracks();
         const [audioTrack] = normalizedStream.getAudioTracks();
@@ -256,7 +318,7 @@ export default function VideoMeetComponent() {
         if (shouldRenegotiate) {
             await Promise.allSettled(Object.keys(connectionsRef.current).map((socketId) => createOffer(socketId)));
         }
-    }, [audio, createOffer, ensureFallbackTracks, replaceTrackForPeers, setLocalVideoStream, video]);
+    }, [audio, createAudioAnalyzer, createOffer, ensureFallbackTracks, replaceTrackForPeers, setLocalVideoStream, video]);
 
     const requestCameraStream = useCallback(async () => {
         if (!navigator.mediaDevices?.getUserMedia) {
@@ -305,6 +367,7 @@ export default function VideoMeetComponent() {
 
     const cleanupMeeting = useCallback(() => {
         isCleaningUpRef.current = true;
+        stopAudioAnalyzers();
 
         Object.values(connectionsRef.current).forEach((connection) => {
             connection.getSenders().forEach((sender) => {
@@ -331,7 +394,7 @@ export default function VideoMeetComponent() {
         screenStreamRef.current = null;
         cameraStreamRef.current = null;
         localStreamRef.current = null;
-    }, [stopStream]);
+    }, [stopAudioAnalyzers, stopStream]);
 
     const handleSignal = useCallback(async (fromId, signalMessage) => {
         if (fromId === socketIdRef.current) return;
@@ -377,10 +440,61 @@ export default function VideoMeetComponent() {
 
         socketRef.current.on('signal', handleSignal);
         socketRef.current.on('chat-message', addMessage);
+        socketRef.current.on('room-role', (role, hostId) => {
+            setRoomRole(role);
+        });
+        socketRef.current.on('pending-guest', (guest) => {
+            setPendingGuests((currentGuests) => [
+                ...currentGuests.filter((item) => item.socketId !== guest.socketId),
+                guest
+            ]);
+        });
+        socketRef.current.on('waiting-room', () => {
+            setWaitingRoom(true);
+            setConnectionStatus("Waiting for host approval");
+            showNotice("You are in the waiting room until the host approves you.", "info");
+        });
+        socketRef.current.on('waiting-room-state', (enabled) => {
+            setWaitingRoomEnabled(Boolean(enabled));
+        });
+        socketRef.current.on('waiting-approved', () => {
+            setWaitingRoom(false);
+            setConnectionStatus("Connected");
+            showNotice("You have been approved.", "success");
+        });
+        socketRef.current.on('waiting-rejected', () => {
+            setWaitingRoom(false);
+            showNotice("You were not approved for this meeting.", "warning");
+            cleanupMeeting();
+            navigate("/home");
+        });
+        socketRef.current.on('force-mute', () => {
+            setAudio(false);
+            localStreamRef.current?.getAudioTracks().forEach((track) => {
+                track.enabled = false;
+            });
+            showNotice("Host muted everyone.", "info");
+        });
+        socketRef.current.on('mute-yourself', () => {
+            setAudio(false);
+            localStreamRef.current?.getAudioTracks().forEach((track) => {
+                track.enabled = false;
+            });
+            showNotice("Host muted you.", "warning");
+        });
+        socketRef.current.on('participant-kicked', (socketId) => {
+            if (socketId === socketIdRef.current) {
+                showNotice("You were removed from the meeting.", "warning");
+                cleanupMeeting();
+                navigate("/home");
+            } else {
+                setVideos((currentVideos) => currentVideos.filter((item) => item.socketId !== socketId));
+            }
+        });
 
         socketRef.current.on('connect', () => {
             socketIdRef.current = socketRef.current.id;
-            socketRef.current.emit('join-call', getMeetingLink(code));
+            socketRef.current.emit('join-call', getMeetingLink(code), username.trim() || "Guest");
             setConnectionStatus("Connected");
         });
 
@@ -418,7 +532,40 @@ export default function VideoMeetComponent() {
                 );
             }
         });
-    }, [addMessage, createOffer, createPeerConnection, getMeetingLink, handleSignal, showNotice]);
+    }, [addMessage, cleanupMeeting, createOffer, createPeerConnection, getMeetingLink, handleSignal, navigate, showNotice]);
+
+    const approveGuest = useCallback((socketId) => {
+        if (!socketRef.current?.connected) return;
+        socketRef.current.emit("approve-guest", { roomPath: getMeetingLink(), socketId });
+        setPendingGuests((currentGuests) => currentGuests.filter((guest) => guest.socketId !== socketId));
+    }, [getMeetingLink]);
+
+    const rejectGuest = useCallback((socketId) => {
+        if (!socketRef.current?.connected) return;
+        socketRef.current.emit("reject-guest", { roomPath: getMeetingLink(), socketId });
+        setPendingGuests((currentGuests) => currentGuests.filter((guest) => guest.socketId !== socketId));
+    }, [getMeetingLink]);
+
+    const muteAll = useCallback(() => {
+        if (!socketRef.current?.connected) return;
+        socketRef.current.emit("mute-all", getMeetingLink());
+    }, [getMeetingLink]);
+
+    const toggleWaitingRoom = useCallback(() => {
+        if (!socketRef.current?.connected) return;
+        socketRef.current.emit("toggle-waiting-room", { roomPath: getMeetingLink(), enabled: !waitingRoomEnabled });
+        setWaitingRoomEnabled((current) => !current);
+    }, [getMeetingLink, waitingRoomEnabled]);
+
+    const muteParticipant = useCallback((socketId) => {
+        if (!socketRef.current?.connected) return;
+        socketRef.current.emit("mute-participant", { roomPath: getMeetingLink(), socketId });
+    }, [getMeetingLink]);
+
+    const kickParticipant = useCallback((socketId) => {
+        if (!socketRef.current?.connected) return;
+        socketRef.current.emit("kick-participant", { roomPath: getMeetingLink(), socketId });
+    }, [getMeetingLink]);
 
     const handleGenerateMeetingCode = () => {
         updateMeetingCode(generateMeetingCode());
@@ -529,6 +676,17 @@ export default function VideoMeetComponent() {
         navigate("/home");
     };
 
+    const isHost = roomRole === "host";
+    const roomPath = getMeetingLink();
+    const participants = useMemo(() => ([
+        { id: "local", name: "You", role: isHost ? "host" : "guest" },
+        ...videos.map((videoItem) => ({
+            id: videoItem.socketId,
+            name: videoItem.participantName,
+            role: "guest"
+        }))
+    ]), [isHost, videos]);
+
     const toggleChat = () => {
         setModalState((currentValue) => !currentValue);
     };
@@ -555,7 +713,7 @@ export default function VideoMeetComponent() {
     const connect = () => {
         const cleanCode = cleanMeetingCode(meetingCodeInput) || generateMeetingCode();
 
-        if (!isMeetingCodeValid(cleanCode)) {
+        if (!isMeetingCodeValid(cleanCode) || isUsernameAsMeetingCode(cleanCode)) {
             showNotice("Enter a valid meeting code before joining.", "warning");
             return;
         }
@@ -574,14 +732,20 @@ export default function VideoMeetComponent() {
         }
 
         const cleanCode = cleanMeetingCode(url);
-        if (isMeetingCodeValid(cleanCode)) {
+        if (isMeetingCodeValid(cleanCode) && !isUsernameAsMeetingCode(cleanCode)) {
             setMeetingCode(cleanCode);
             setMeetingCodeInput(cleanCode);
         } else {
             updateMeetingCode(generateMeetingCode());
             showNotice("Invalid meeting code in the link. A new meeting code was created.", "warning");
         }
-    }, [cleanMeetingCode, isMeetingCodeValid, showNotice, updateMeetingCode, url]);
+    }, [cleanMeetingCode, isMeetingCodeValid, isUsernameAsMeetingCode, showNotice, updateMeetingCode, url]);
+
+    useEffect(() => {
+        if (prefillUsername) {
+            setUsername(prefillUsername);
+        }
+    }, [prefillUsername]);
 
     useEffect(() => {
         initializePreview();
@@ -614,6 +778,38 @@ export default function VideoMeetComponent() {
     useEffect(() => {
         chatBottomRef.current?.scrollIntoView({ behavior: "smooth" });
     }, [messages]);
+
+    useEffect(() => {
+        return () => {
+            stopAudioAnalyzers();
+        };
+    }, [stopAudioAnalyzers]);
+
+    const participantTiles = useMemo(() => ([
+        {
+            id: "local",
+            name: "You",
+            stream: localStreamRef.current,
+            videoEnabled: video,
+            audioEnabled: audio
+        },
+        ...videos.map((remoteVideo) => ({
+            id: remoteVideo.socketId,
+            name: remoteVideo.participantName,
+            stream: remoteVideo.stream,
+            videoEnabled: true,
+            audioEnabled: true
+        }))
+    ]), [audio, video, videos]);
+
+    const activeSpeaker = useMemo(() => {
+        const speaker = participantTiles.find((participant) => participant.id === activeSpeakerId);
+        return speaker || participantTiles[0];
+    }, [activeSpeakerId, participantTiles]);
+
+    const secondaryParticipants = useMemo(() => {
+        return participantTiles.filter((participant) => participant.id !== activeSpeaker?.id);
+    }, [activeSpeaker, participantTiles]);
 
     return (
         <Box sx={{ minHeight: '100vh', bgcolor: '#0f0f13', color: 'white' }}>
@@ -718,6 +914,17 @@ export default function VideoMeetComponent() {
                         </Box>
                     </Box>
                 </Box>
+            ) : waitingRoom ? (
+                <Box sx={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', p: 2 }}>
+                    <Box sx={{ width: '100%', maxWidth: 720, bgcolor: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 3, p: 4, textAlign: 'center' }}>
+                        <Typography variant="h4" sx={{ fontWeight: 'bold', color: '#FF9839', mb: 2 }}>
+                            Waiting room
+                        </Typography>
+                        <Typography variant="body1" sx={{ color: 'rgba(255,255,255,0.7)' }}>
+                            The host has been notified. You will join the meeting after approval.
+                        </Typography>
+                    </Box>
+                </Box>
             ) : (
                 <Box sx={{ height: '100vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
                     <Box sx={{ px: 2, py: 1.5, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 2, borderBottom: '1px solid rgba(255,255,255,0.06)', bgcolor: 'rgba(0,0,0,0.35)' }}>
@@ -725,11 +932,29 @@ export default function VideoMeetComponent() {
                             <Typography variant="body2" noWrap sx={{ color: 'white', fontWeight: 600 }}>
                                 Meeting {meetingCode}
                             </Typography>
-                            <Typography variant="caption" sx={{ color: connectionStatus === "Connected" ? '#71d98a' : '#ffb36b' }}>
-                                {connectionStatus}
-                            </Typography>
+                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                                <Typography variant="caption" sx={{ color: connectionStatus === "Connected" ? '#71d98a' : '#ffb36b' }}>
+                                    {connectionStatus}
+                                </Typography>
+                                <Typography variant="caption" sx={{ color: isHost ? '#71d98a' : '#ffb36b', bgcolor: 'rgba(255,255,255,0.08)', px: 1, py: 0.3, borderRadius: 1 }}>
+                                    {isHost ? "Host" : "Guest"}
+                                </Typography>
+                            </Box>
                         </Box>
                         <Box sx={{ display: 'flex', gap: 1 }}>
+                            {isHost && (
+                                <>
+                                    <Button size="small" variant="outlined" onClick={toggleWaitingRoom} sx={{ color: '#FF9839', borderColor: '#FF9839', textTransform: 'none' }}>
+                                        {waitingRoomEnabled ? "Waiting Room On" : "Waiting Room Off"}
+                                    </Button>
+                                    <Button size="small" variant="outlined" onClick={muteAll} sx={{ color: '#FF9839', borderColor: '#FF9839', textTransform: 'none' }}>
+                                        Mute All
+                                    </Button>
+                                </>
+                            )}
+                            <IconButton aria-label="Participants" size="small" onClick={() => setShowParticipants((current) => !current)} sx={{ color: '#FF9839' }}>
+                                <PeopleIcon fontSize="small" />
+                            </IconButton>
                             <IconButton aria-label="Copy meeting link" size="small" onClick={handleCopyMeetingLink} sx={{ color: '#FF9839' }}>
                                 <ContentCopyIcon fontSize="small" />
                             </IconButton>
@@ -739,34 +964,131 @@ export default function VideoMeetComponent() {
                         </Box>
                     </Box>
 
-                    <Box sx={{ flex: 1, display: 'flex', overflow: 'hidden', position: 'relative', p: { xs: 1, sm: 2 }, gap: 2 }}>
-                        <Box sx={{ flex: 1, display: 'grid', gridTemplateColumns: { xs: '1fr', md: videos.length > 0 ? 'repeat(2, minmax(0, 1fr))' : '1fr' }, gap: 2, alignContent: 'center', overflowY: 'auto' }}>
-                            <Box sx={{ minHeight: { xs: 260, sm: 360 }, borderRadius: 2, overflow: 'hidden', position: 'relative', bgcolor: 'black', boxShadow: '0 4px 20px rgba(0,0,0,0.3)' }}>
-                                <video ref={localVideoRef} autoPlay muted playsInline style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                                <Box sx={{ position: 'absolute', bottom: 16, left: 16, display: 'flex', alignItems: 'center', gap: 1, bgcolor: 'rgba(0,0,0,0.6)', color: 'white', px: 2, py: 0.5, borderRadius: 1 }}>
-                                    <Typography variant="body2">You</Typography>
-                                    {!audio && <MicOffIcon sx={{ fontSize: 16, color: '#ff7b72' }} />}
-                                    {!video && <VideocamOffIcon sx={{ fontSize: 16, color: '#ff7b72' }} />}
+                    {isHost && pendingGuests.length > 0 && (
+                        <Box sx={{ px: 2, pt: 2, display: 'flex', flexWrap: 'wrap', gap: 1.5 }}>
+                            {pendingGuests.map((guest) => (
+                                <Box key={guest.socketId} sx={{ display: 'flex', alignItems: 'center', gap: 1, bgcolor: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: 2, px: 1.5, py: 1 }}>
+                                    <Typography variant="body2" sx={{ color: 'white', fontWeight: 600 }}>
+                                        {guest.name}
+                                    </Typography>
+                                    <Button size="small" onClick={() => approveGuest(guest.socketId)} sx={{ color: '#71d98a', textTransform: 'none' }}>
+                                        Approve
+                                    </Button>
+                                    <Button size="small" onClick={() => rejectGuest(guest.socketId)} sx={{ color: '#ff7b72', textTransform: 'none' }}>
+                                        Reject
+                                    </Button>
                                 </Box>
-                                {videos.length === 0 && (
-                                    <Typography sx={{ position: 'absolute', top: 16, left: 16, right: 16, bgcolor: 'rgba(0,0,0,0.45)', color: 'rgba(255,255,255,0.85)', px: 2, py: 1, borderRadius: 1 }}>
+                            ))}
+                        </Box>
+                    )}
+
+                    <Box sx={{ flex: 1, display: 'flex', overflow: 'hidden', position: 'relative', p: { xs: 1, sm: 2 }, gap: 2, flexDirection: { xs: 'column', xl: 'row' } }}>
+                        <Box sx={{ flex: 1.8, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                            <Box sx={{ minHeight: { xs: 300, sm: 420 }, borderRadius: 3, overflow: 'hidden', position: 'relative', bgcolor: 'black', boxShadow: '0 10px 30px rgba(0,0,0,0.35)', border: '1px solid rgba(255,255,255,0.08)' }}>
+                                <video
+                                    ref={ref => { if (ref && activeSpeaker?.stream) ref.srcObject = activeSpeaker.stream; }}
+                                    autoPlay
+                                    muted={activeSpeaker?.id === "local"}
+                                    playsInline
+                                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                                />
+                                <Box sx={{ position: 'absolute', top: 16, left: 16, bgcolor: 'rgba(0,0,0,0.65)', color: 'white', px: 1.5, py: 0.5, borderRadius: 1 }}>
+                                    <Typography variant="caption" sx={{ letterSpacing: 0.5 }}>
+                                        Speaker view {isHost ? "| Host" : "| Guest"}
+                                    </Typography>
+                                </Box>
+                                <Box sx={{ position: 'absolute', bottom: 16, left: 16, display: 'flex', alignItems: 'center', gap: 1, bgcolor: 'rgba(0,0,0,0.6)', color: 'white', px: 2, py: 0.5, borderRadius: 1 }}>
+                                    <Typography variant="body2">{activeSpeaker?.name || "You"}</Typography>
+                                    {activeSpeaker?.id === "local" && !audio && <MicOffIcon sx={{ fontSize: 16, color: '#ff7b72' }} />}
+                                    {activeSpeaker?.id === "local" && !video && <VideocamOffIcon sx={{ fontSize: 16, color: '#ff7b72' }} />}
+                                </Box>
+                                {participantTiles.length === 1 && (
+                                    <Typography sx={{ position: 'absolute', top: 56, left: 16, right: 16, bgcolor: 'rgba(0,0,0,0.45)', color: 'rgba(255,255,255,0.85)', px: 2, py: 1, borderRadius: 1 }}>
                                         Waiting for others to join...
                                     </Typography>
                                 )}
                             </Box>
+                        </Box>
 
-                            {videos.map((remoteVideo) => (
-                                <Box key={remoteVideo.socketId} sx={{ minHeight: { xs: 260, sm: 360 }, borderRadius: 2, overflow: 'hidden', position: 'relative', bgcolor: 'black' }}>
-                                    <video
-                                        data-socket={remoteVideo.socketId}
-                                        ref={ref => { if (ref && remoteVideo.stream) ref.srcObject = remoteVideo.stream; }}
-                                        autoPlay
-                                        playsInline
-                                        style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                                    />
-                                    <Typography sx={{ position: 'absolute', bottom: 16, left: 16, bgcolor: 'rgba(0,0,0,0.6)', color: 'white', px: 2, py: 0.5, borderRadius: 1 }}>
-                                        {remoteVideo.participantName}
+                        {showParticipants && (
+                        <Box sx={{ width: { xs: '100%', xl: 360 }, minWidth: { xs: '100%', xl: 360 }, maxWidth: { xs: '100%', xl: 360 }, display: 'flex', flexDirection: 'column', gap: 1.5, overflowY: 'auto', bgcolor: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: 3, p: 2 }}>
+                            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                                <Typography variant="h6" sx={{ fontWeight: 700 }}>
+                                    Participants
+                                </Typography>
+                                <Typography variant="caption" sx={{ color: 'rgba(255,255,255,0.6)' }}>
+                                    {participants.length} in room
+                                </Typography>
+                            </Box>
+                            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                                {participants.map((participant) => (
+                                    <Box key={participant.id} sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, bgcolor: 'rgba(255,255,255,0.04)', borderRadius: 2, px: 1.5, py: 1 }}>
+                                        <Box sx={{ minWidth: 0 }}>
+                                            <Typography variant="body2" sx={{ color: 'white', fontWeight: 600 }} noWrap>
+                                                {participant.name}
+                                            </Typography>
+                                            <Typography variant="caption" sx={{ color: participant.role === "host" ? '#71d98a' : '#ffb36b' }}>
+                                                {participant.role === "host" ? "Host" : "Guest"}
+                                            </Typography>
+                                        </Box>
+                                        <Box sx={{ display: 'flex', gap: 0.5 }}>
+                                            {isHost && participant.id !== "local" && (
+                                                <>
+                                                    <IconButton size="small" onClick={() => muteParticipant(participant.id)} sx={{ color: '#FF9839' }}>
+                                                        <PersonOffIcon fontSize="small" />
+                                                    </IconButton>
+                                                    <IconButton size="small" onClick={() => kickParticipant(participant.id)} sx={{ color: '#ff7b72' }}>
+                                                        <ShieldIcon fontSize="small" />
+                                                    </IconButton>
+                                                </>
+                                            )}
+                                        </Box>
+                                    </Box>
+                                ))}
+                            </Box>
+                        </Box>
+                        )}
+
+                        <Box sx={{ flex: 1, minWidth: { xs: '100%', xl: 320 }, maxWidth: { xs: '100%', xl: 420 }, display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', sm: 'repeat(3, minmax(0, 1fr))', xl: '1fr' }, gap: 1.5, alignContent: 'start', overflowY: 'auto' }}>
+                            {secondaryParticipants.map((participant) => (
+                                <Box
+                                    key={participant.id}
+                                    onClick={() => setActiveSpeakerId(participant.id)}
+                                    sx={{
+                                        minHeight: { xs: 120, sm: 140, xl: 160 },
+                                        borderRadius: 2,
+                                        overflow: 'hidden',
+                                        position: 'relative',
+                                        bgcolor: 'black',
+                                        cursor: 'pointer',
+                                        border: participant.id === activeSpeakerId ? '2px solid #FF9839' : '1px solid rgba(255,255,255,0.08)',
+                                        boxShadow: participant.id === activeSpeakerId ? '0 0 0 1px rgba(255,152,57,0.35)' : 'none'
+                                    }}
+                                >
+                                    {participant.stream && (
+                                        <video
+                                            ref={ref => { if (ref && participant.stream) ref.srcObject = participant.stream; }}
+                                            autoPlay
+                                            muted={participant.id === "local"}
+                                            playsInline
+                                            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                                        />
+                                    )}
+                                    <Typography sx={{ position: 'absolute', bottom: 10, left: 10, bgcolor: 'rgba(0,0,0,0.6)', color: 'white', px: 1.5, py: 0.4, borderRadius: 1, fontSize: 13 }}>
+                                        {participant.name}
                                     </Typography>
+                                    {isHost && participant.id !== "local" && (
+                                        <Button
+                                            size="small"
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                kickParticipant(participant.id);
+                                            }}
+                                            sx={{ position: 'absolute', top: 8, right: 8, bgcolor: 'rgba(0,0,0,0.65)', color: '#ff7b72', textTransform: 'none', minWidth: 0, px: 1 }}
+                                        >
+                                            Kick
+                                        </Button>
+                                    )}
                                 </Box>
                             ))}
                         </Box>

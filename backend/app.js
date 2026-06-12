@@ -1,29 +1,45 @@
 import express from "express";
 import { createServer } from "node:http";
 
-import { Server } from "socket.io";
-
 import mongoose from "mongoose";
 import { connectToSocket } from "./src/controllers/socketManager.js";
+import { existsSync } from "node:fs";
 
 import cors from "cors";
+import cookieParser from "cookie-parser";
+import helmet from "helmet";
 import userRoutes from "./src/routes/users.routes.js";
+
+if (existsSync(".env") && typeof process.loadEnvFile === "function") {
+    process.loadEnvFile(".env");
+}
 
 const app = express();
 const server = createServer(app);
-const io = connectToSocket(server);
+connectToSocket(server);
 
 
 app.set("port", (process.env.PORT || 8000))
-app.use(cors());
+
+app.use(helmet()); // Secure HTTP headers
+app.use(cors({ 
+    origin: process.env.NODE_ENV === "production" ? "https://yourfrontend.com" : "http://localhost:3000", 
+    credentials: true 
+}));
 app.use(express.json({ limit: "40kb" }));
 app.use(express.urlencoded({ limit: "40kb", extended: true }));
+app.use(cookieParser());
 
 app.use("/api/v1/users", userRoutes);
 
 const start = async () => {
-    app.set("mongo_user")
-    const connectionDb = await mongoose.connect("mongodb+srv://yogeshbgscet_db_user:tRDgktiqZtIELCEI@clusterzonex.pbwtm21.mongodb.net/?appName=ClusterZONEX")
+    const mongoUrl = process.env.MONGO_URL || process.env.MONGO_URI;
+
+    if (!mongoUrl) {
+        throw new Error("Missing MONGO_URL. Add it to backend/.env or set it in your shell before starting the backend.");
+    }
+
+    const connectionDb = await mongoose.connect(mongoUrl);
 
     console.log(`MONGO Connected DB HOst: ${connectionDb.connection.host}`)
     server.listen(app.get("port"), () => {
@@ -36,4 +52,13 @@ const start = async () => {
 
 
 
-start();
+start().catch((error) => {
+    console.error("Backend failed to start.");
+    console.error(error.message);
+
+    if (error.name === "MongooseServerSelectionError") {
+        console.error("MongoDB Atlas rejected or could not reach the connection. Check that your current public IP is allowed in Atlas Network Access and that the MONGO_URL credentials are correct.");
+    }
+
+    process.exit(1);
+});

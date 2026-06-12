@@ -26,7 +26,12 @@ const login = async (req, res) => {
 
             user.token = token;
             await user.save();
-            return res.status(httpStatus.OK).json({ token: token })
+            
+            return res.cookie("token", token, {
+                httpOnly: true, // Prevents JavaScript from reading the cookie
+                secure: process.env.NODE_ENV === "production", // Only send over HTTPS in production
+                maxAge: 24 * 60 * 60 * 1000
+            }).status(httpStatus.OK).json({ message: "Logged in successfully", token: token });
         } else {
             return res.status(httpStatus.UNAUTHORIZED).json({ message: "Invalid Username or password" })
         }
@@ -67,7 +72,11 @@ const register = async (req, res) => {
 
 
 const getUserHistory = async (req, res) => {
-    const { token } = req.query;
+    const token = req.cookies?.token;
+
+    if (!token) {
+        return res.status(httpStatus.UNAUTHORIZED).json({ message: "Unauthorized" });
+    }
 
     try {
         const user = await User.findOne({ token: token });
@@ -79,7 +88,13 @@ const getUserHistory = async (req, res) => {
 }
 
 const addToHistory = async (req, res) => {
-    const { token, meeting_code } = req.body;
+    const token = req.cookies?.token;
+
+    if (!token) {
+        return res.status(httpStatus.UNAUTHORIZED).json({ message: "Unauthorized" });
+    }
+    
+    const { meeting_code } = req.body;
 
     try {
         const user = await User.findOne({ token: token });
@@ -97,5 +112,13 @@ const addToHistory = async (req, res) => {
     }
 }
 
+const logout = async (req, res) => {
+    try {
+        res.clearCookie("token");
+        res.status(httpStatus.OK).json({ message: "Logged out" });
+    } catch (e) {
+        res.status(500).json({ message: `Something went wrong ${e}` });
+    }
+}
 
-export { login, register, getUserHistory, addToHistory }
+export { login, register, getUserHistory, addToHistory, logout }

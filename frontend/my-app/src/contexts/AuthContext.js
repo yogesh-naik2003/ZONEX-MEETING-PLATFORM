@@ -1,5 +1,4 @@
 import axios from "axios";
-import httpStatus from "http-status";
 import { createContext, useContext, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import server from "../environment";
@@ -8,8 +7,12 @@ import server from "../environment";
 export const AuthContext = createContext({});
 
 const client = axios.create({
-    baseURL: `${server}/api/v1/users`
+    baseURL: `${server}/api/v1/users`,
+    withCredentials: true
 })
+
+const HTTP_CREATED = 201;
+const HTTP_OK = 200;
 
 
 export const AuthProvider = ({ children }) => {
@@ -31,7 +34,7 @@ export const AuthProvider = ({ children }) => {
             })
 
 
-            if (request.status === httpStatus.CREATED) {
+            if (request.status === HTTP_CREATED) {
                 return request.data.message;
             }
         } catch (err) {
@@ -46,11 +49,9 @@ export const AuthProvider = ({ children }) => {
                 password: password
             });
 
-            console.log(username, password)
-            console.log(request.data)
-
-            if (request.status === httpStatus.OK) {
-                localStorage.setItem("token", request.data.token);
+            if (request.status === HTTP_OK) {
+                // Set a dummy flag so withAuth() allows us to access protected routes
+                localStorage.setItem("token", "cookie-active");
                 router("/home")
             }
         } catch (err) {
@@ -58,13 +59,21 @@ export const AuthProvider = ({ children }) => {
         }
     }
 
+    const handleLogout = async () => {
+        try {
+            await client.post("/logout");
+        } catch (err) {
+            console.log(err);
+        } finally {
+            // Clear the dummy flag when logging out
+            localStorage.removeItem("token");
+            router("/auth");
+        }
+    }
+
     const getHistoryOfUser = async () => {
         try {
-            let request = await client.get("/get_all_activity", {
-                params: {
-                    token: localStorage.getItem("token")
-                }
-            });
+            let request = await client.get("/get_all_activity");
             return request.data
         } catch
          (err) {
@@ -75,7 +84,6 @@ export const AuthProvider = ({ children }) => {
     const addToUserHistory = async (meetingCode) => {
         try {
             let request = await client.post("/add_to_activity", {
-                token: localStorage.getItem("token"),
                 meeting_code: meetingCode
             });
             return request
@@ -86,7 +94,7 @@ export const AuthProvider = ({ children }) => {
 
 
     const data = {
-        userData, setUserData, addToUserHistory, getHistoryOfUser, handleRegister, handleLogin
+        userData, setUserData, addToUserHistory, getHistoryOfUser, handleRegister, handleLogin, handleLogout
     }
 
     return (

@@ -1,5 +1,6 @@
 import express from "express";
 import { createServer } from "node:http";
+import { mkdirSync } from "node:fs";
 
 import mongoose from "mongoose";
 import { connectToSocket } from "./src/controllers/socketManager.js";
@@ -14,6 +15,9 @@ if (existsSync(".env") && typeof process.loadEnvFile === "function") {
     process.loadEnvFile(".env");
 }
 
+// Ensure uploads directory exists
+try { mkdirSync("uploads", { recursive: true }); } catch {}
+
 const app = express();
 const server = createServer(app);
 connectToSocket(server);
@@ -21,7 +25,9 @@ connectToSocket(server);
 
 app.set("port", (process.env.PORT || 8000))
 
-app.use(helmet()); // Secure HTTP headers
+app.use(helmet({
+    crossOriginResourcePolicy: { policy: "cross-origin" } // Allow serving uploaded files cross-origin
+}));
 app.use(cors({ 
     origin: process.env.NODE_ENV === "production" ? "https://yourfrontend.com" : "http://localhost:3000", 
     credentials: true 
@@ -29,6 +35,9 @@ app.use(cors({
 app.use(express.json({ limit: "40kb" }));
 app.use(express.urlencoded({ limit: "40kb", extended: true }));
 app.use(cookieParser());
+
+// Serve uploaded files as static assets
+app.use("/uploads", express.static("uploads"));
 
 app.use("/api/v1/users", userRoutes);
 
@@ -62,3 +71,4 @@ start().catch((error) => {
 
     process.exit(1);
 });
+

@@ -1,32 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import io from "socket.io-client";
-import {
-    Alert,
-    Badge,
-    Box,
-    Button,
-    IconButton,
-    Snackbar,
-    TextField,
-    Typography
-} from '@mui/material';
-import VideocamIcon from '@mui/icons-material/Videocam';
-import VideocamOffIcon from '@mui/icons-material/VideocamOff';
-import CallEndIcon from '@mui/icons-material/CallEnd';
-import MicIcon from '@mui/icons-material/Mic';
-import MicOffIcon from '@mui/icons-material/MicOff';
-import ScreenShareIcon from '@mui/icons-material/ScreenShare';
-import StopScreenShareIcon from '@mui/icons-material/StopScreenShare';
-import ChatIcon from '@mui/icons-material/Chat';
-import ContentCopyIcon from '@mui/icons-material/ContentCopy';
-import ShuffleIcon from '@mui/icons-material/Shuffle';
-import ShareIcon from '@mui/icons-material/Share';
-import CloseIcon from '@mui/icons-material/Close';
-import PeopleIcon from '@mui/icons-material/People';
-import ShieldIcon from '@mui/icons-material/Shield';
-import PersonOffIcon from '@mui/icons-material/PersonOff';
+import axios from 'axios';
+import { Snackbar, Alert, Box } from '@mui/material';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import server from '../environment';
+
+// Modular Meet Components
+import LobbyView from './meet/LobbyView';
+import WaitingRoomView from './meet/WaitingRoomView';
+import MeetingView from './meet/MeetingView';
 
 const serverUrl = server;
 const meetingCodeRegex = /^[A-Za-z0-9_-]{3,64}$/;
@@ -37,24 +19,56 @@ const peerConfigConnections = {
     ]
 };
 
+let sharedAudioContext = null;
+let sharedAudioStreamDestination = null;
+let sharedOscillator = null;
+
 const getEmptyAudioTrack = () => {
-    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    const ctx = new AudioContextClass();
-    const oscillator = ctx.createOscillator();
-    const destination = oscillator.connect(ctx.createMediaStreamDestination());
-    oscillator.start();
-    ctx.resume();
-    return Object.assign(destination.stream.getAudioTracks()[0], { enabled: false });
+    try {
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContextClass) return null;
+        if (!sharedAudioContext) {
+            sharedAudioContext = new AudioContextClass();
+            sharedAudioStreamDestination = sharedAudioContext.createMediaStreamDestination();
+            sharedOscillator = sharedAudioContext.createOscillator();
+            sharedOscillator.connect(sharedAudioStreamDestination);
+            sharedOscillator.start();
+            sharedAudioContext.resume();
+        }
+        const track = sharedAudioStreamDestination.stream.getAudioTracks()[0];
+        if (track) {
+            const clonedTrack = track.clone();
+            clonedTrack.enabled = false;
+            return clonedTrack;
+        }
+    } catch (e) {
+        console.error("Failed to generate empty audio track:", e);
+    }
+    return null;
 };
 
+let sharedVideoTrack = null;
 const getEmptyVideoTrack = ({ width = 640, height = 480 } = {}) => {
-    const canvas = Object.assign(document.createElement("canvas"), { width, height });
-    const context = canvas.getContext('2d');
-    context.fillStyle = "#000";
-    context.fillRect(0, 0, width, height);
-    const stream = canvas.captureStream();
-    return Object.assign(stream.getVideoTracks()[0], { enabled: false });
+    try {
+        if (!sharedVideoTrack) {
+            const canvas = Object.assign(document.createElement("canvas"), { width, height });
+            const context = canvas.getContext('2d');
+            context.fillStyle = "#000";
+            context.fillRect(0, 0, width, height);
+            const stream = canvas.captureStream();
+            sharedVideoTrack = stream.getVideoTracks()[0];
+        }
+        if (sharedVideoTrack) {
+            const clonedTrack = sharedVideoTrack.clone();
+            clonedTrack.enabled = false;
+            return clonedTrack;
+        }
+    } catch (e) {
+        console.error("Failed to generate empty video track:", e);
+    }
+    return null;
 };
+
 
 export default function VideoMeetComponent() {
     const navigate = useNavigate();
@@ -74,6 +88,9 @@ export default function VideoMeetComponent() {
     const isCleaningUpRef = useRef(false);
     const showChatRef = useRef(false);
     const audioAnalyzersRef = useRef({});
+    const allRequestedStreamsRef = useRef([]);
+    const cleanupMeetingRef = useRef(null);
+    const stopScreenShareRef = useRef(null);
 
     const [videoAvailable, setVideoAvailable] = useState(true);
     const [audioAvailable, setAudioAvailable] = useState(true);
@@ -97,7 +114,163 @@ export default function VideoMeetComponent() {
     const [waitingRoomEnabled, setWaitingRoomEnabled] = useState(true);
     const [showParticipants, setShowParticipants] = useState(false);
     const [notice, setNotice] = useState({ open: false, severity: "info", message: "" });
+    const showNotice = useCallback((messageText, severity = "info") => {
+        setNotice({ open: true, severity, message: messageText });
+    }, []);
     const [connectionStatus, setConnectionStatus] = useState("Lobby");
+    const [localStream, setLocalStream] = useState(null);
+    const [isRecording, setIsRecording] = useState(false);
+    const mediaRecorderRef = useRef(null);
+    const recordedChunksRef = useRef([]);
+
+    // Custom features: Emoji reactions & Shared whiteboard
+    const [reactions, setReactions] = useState({});
+    const [showWhiteboard, setShowWhiteboard] = useState(false);
+    const [isLocked, setIsLocked] = useState(false);
+    const [whiteboardLocked, setWhiteboardLocked] = useState(false);
+    const [chatAnnouncementsOnly, setChatAnnouncementsOnly] = useState(false);
+    const [whiteboardPage, setWhiteboardPage] = useState(1);
+    const whiteboardHistoryRef = useRef({ 1: [], 2: [], 3: [], 4: [], 5: [] });
+    const onWhiteboardDrawCallbackRef = useRef(null);
+    const onWhiteboardClearCallbackRef = useRef(null);
+    const onWhiteboardHistoryCallbackRef = useRef(null);
+    const onWhiteboardPageCallbackRef = useRef(null);
+    const whiteboardRef = useRef(null);
+
+    // Raise Hand
+    const [raisedHands, setRaisedHands] = useState({}); // { socketId: name }
+    const [myHandRaised, setMyHandRaised] = useState(false);
+
+    // Breakout Rooms
+    const [breakoutRooms, setBreakoutRooms] = useState({});
+    const [breakoutActive, setBreakoutActive] = useState(false);
+    const [myBreakoutRoom, setMyBreakoutRoom] = useState(null);
+    const [showBreakoutRooms, setShowBreakoutRooms] = useState(false);
+
+    // WebRTC Peer Stats: { socketId: { rtt, packetLoss, resolution, framerate } }
+    const [peerStats, setPeerStats] = useState({});
+    const statsIntervalRef = useRef(null);
+
+
+
+    const changeWhiteboardPage = useCallback((newPage) => {
+        if (socketRef.current?.connected) {
+            socketRef.current.emit("whiteboard-change-page", newPage);
+        }
+        setWhiteboardPage(newPage);
+    }, []);
+
+    const toggleWhiteboardShare = useCallback((sharedStateOrFunc) => {
+        setShowWhiteboard((prev) => {
+            const nextState = typeof sharedStateOrFunc === 'function' ? sharedStateOrFunc(prev) : sharedStateOrFunc;
+            if (socketRef.current?.connected) {
+                socketRef.current.emit("whiteboard-toggle-share", { shared: nextState });
+            }
+            return nextState;
+        });
+    }, []);
+
+    const triggerReaction = useCallback((senderId, emoji) => {
+        const reactionId = Date.now() + Math.random();
+        setReactions((prev) => ({
+            ...prev,
+            [senderId]: [...(prev[senderId] || []), { id: reactionId, emoji }]
+        }));
+
+        setTimeout(() => {
+            setReactions((prev) => ({
+                ...prev,
+                [senderId]: (prev[senderId] || []).filter((r) => r.id !== reactionId)
+            }));
+        }, 2500);
+    }, []);
+
+    const sendEmoji = useCallback((emoji) => {
+        if (socketRef.current?.connected) {
+            socketRef.current.emit("send-emoji", { emoji });
+            triggerReaction("local", emoji);
+        }
+    }, [triggerReaction]);
+
+    const startRecording = useCallback(() => {
+        const stream = localStreamRef.current;
+        if (!stream) {
+            showNotice("No local media stream found to record.", "error");
+            return;
+        }
+
+        recordedChunksRef.current = [];
+        let options = { mimeType: 'video/webm;codecs=vp9' };
+        if (!MediaRecorder.isTypeSupported(options.mimeType)) {
+            options = { mimeType: 'video/webm;codecs=vp8' };
+            if (!MediaRecorder.isTypeSupported(options.mimeType)) {
+                options = { mimeType: 'video/webm' };
+                if (!MediaRecorder.isTypeSupported(options.mimeType)) {
+                    options = { mimeType: '' }; // fallback to default
+                }
+            }
+        }
+
+        try {
+            const mediaRecorder = new MediaRecorder(stream, options);
+            mediaRecorderRef.current = mediaRecorder;
+
+            mediaRecorder.ondataavailable = (event) => {
+                if (event.data && event.data.size > 0) {
+                    recordedChunksRef.current.push(event.data);
+                }
+            };
+
+            mediaRecorder.onstop = () => {
+                if (recordedChunksRef.current.length > 0) {
+                    const blob = new Blob(recordedChunksRef.current, { type: 'video/webm' });
+                    const downloadUrl = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = downloadUrl;
+                    a.download = `zonex-meeting-${meetingCode}-${Date.now()}.webm`;
+                    a.click();
+                    URL.revokeObjectURL(downloadUrl);
+                    recordedChunksRef.current = [];
+                    if (!isCleaningUpRef.current) {
+                        showNotice("Recording saved and download triggered.", "success");
+                    }
+                }
+            };
+
+            mediaRecorder.start(1000);
+            setIsRecording(true);
+            showNotice("Meeting recording started.", "success");
+        } catch (error) {
+            console.error("Failed to start MediaRecorder:", error);
+            showNotice("Failed to start recording on this browser.", "error");
+        }
+    }, [meetingCode, showNotice]);
+
+    const stopRecording = useCallback(() => {
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+            mediaRecorderRef.current.stop();
+        }
+        setIsRecording(false);
+    }, []);
+
+    const handleRecording = useCallback(() => {
+        if (isRecording) {
+            stopRecording();
+        } else {
+            startRecording();
+        }
+    }, [isRecording, startRecording, stopRecording]);
+
+    const fetchChatHistory = useCallback(async (code) => {
+        try {
+            const response = await axios.get(`${server}/api/v1/users/meeting_chat/${code}`, {
+                withCredentials: true
+            });
+            setMessages(response.data.map(msg => ({ sender: msg.sender, data: msg.data })));
+        } catch (err) {
+            console.log("Failed to fetch chat history:", err);
+        }
+    }, []);
 
     const cleanMeetingCode = useCallback((value) => {
         if (!value) return "";
@@ -124,13 +297,9 @@ export default function VideoMeetComponent() {
     }, [cleanMeetingCode, prefillUsername]);
 
     const getMeetingLink = useCallback((code = meetingCode) => {
-        if (typeof window === "undefined") return code;
-        return `${window.location.origin}/${code}`;
+        if (typeof window === "undefined") return `meet/${code}`;
+        return `${window.location.origin}/meet/${code}`;
     }, [meetingCode]);
-
-    const showNotice = useCallback((messageText, severity = "info") => {
-        setNotice({ open: true, severity, message: messageText });
-    }, []);
 
     const generateMeetingCode = () => Math.random().toString(36).substring(2, 8);
 
@@ -241,7 +410,7 @@ export default function VideoMeetComponent() {
                 setActiveSpeakerId(speakerId);
             }
         });
-    }, []);
+    }, [createAudioAnalyzer]);
 
     const addLocalTracksToConnection = useCallback((connection) => {
         const stream = localStreamRef.current;
@@ -295,6 +464,7 @@ export default function VideoMeetComponent() {
     const updateLocalStream = useCallback(async (stream, shouldRenegotiate = true) => {
         const normalizedStream = ensureFallbackTracks(stream);
         localStreamRef.current = normalizedStream;
+        setLocalStream(normalizedStream);
         setLocalVideoStream(normalizedStream);
         createAudioAnalyzer("local", normalizedStream, (speakerId, level) => {
             if (level > 18) {
@@ -330,12 +500,22 @@ export default function VideoMeetComponent() {
 
         try {
             const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+            allRequestedStreamsRef.current.push(stream);
+            if (isCleaningUpRef.current) {
+                stream.getTracks().forEach((track) => track.stop());
+                return ensureFallbackTracks(new MediaStream());
+            }
             setVideoAvailable(stream.getVideoTracks().length > 0);
             setAudioAvailable(stream.getAudioTracks().length > 0);
             return stream;
         } catch (error) {
             try {
                 const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+                allRequestedStreamsRef.current.push(stream);
+                if (isCleaningUpRef.current) {
+                    stream.getTracks().forEach((track) => track.stop());
+                    return ensureFallbackTracks(new MediaStream());
+                }
                 setVideoAvailable(true);
                 setAudioAvailable(false);
                 showNotice("Microphone access was denied. You can still join with camera only.", "warning");
@@ -343,6 +523,11 @@ export default function VideoMeetComponent() {
             } catch (videoError) {
                 try {
                     const stream = await navigator.mediaDevices.getUserMedia({ video: false, audio: true });
+                    allRequestedStreamsRef.current.push(stream);
+                    if (isCleaningUpRef.current) {
+                        stream.getTracks().forEach((track) => track.stop());
+                        return ensureFallbackTracks(new MediaStream());
+                    }
                     setVideoAvailable(false);
                     setAudioAvailable(true);
                     showNotice("Camera access was denied. You can still join with microphone only.", "warning");
@@ -361,12 +546,27 @@ export default function VideoMeetComponent() {
         isCleaningUpRef.current = false;
         setScreenAvailable(Boolean(navigator.mediaDevices?.getDisplayMedia));
         const stream = await requestCameraStream();
+        if (isCleaningUpRef.current) {
+            stream?.getTracks().forEach((track) => track.stop());
+            return;
+        }
         cameraStreamRef.current = stream;
         await updateLocalStream(stream, false);
     }, [requestCameraStream, updateLocalStream]);
 
     const cleanupMeeting = useCallback(() => {
         isCleaningUpRef.current = true;
+
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+            try {
+                mediaRecorderRef.current.stop();
+            } catch (error) {
+                console.error("Failed to stop media recorder on cleanup:", error);
+            }
+        }
+        mediaRecorderRef.current = null;
+        setIsRecording(false);
+
         stopAudioAnalyzers();
 
         Object.values(connectionsRef.current).forEach((connection) => {
@@ -388,13 +588,46 @@ export default function VideoMeetComponent() {
         socketRef.current?.disconnect();
         socketRef.current = null;
 
+        // Stop all tracks on the active local video srcObject
+        if (localVideoRef.current?.srcObject) {
+            stopStream(localVideoRef.current.srcObject);
+            localVideoRef.current.srcObject = null;
+        }
+
+        // Stop all tracks on the local stream state
+        if (localStream) {
+            stopStream(localStream);
+            setLocalStream(null);
+        }
+
+        // Stop all tracks on reference streams
         stopStream(screenStreamRef.current);
         stopStream(cameraStreamRef.current);
         stopStream(localStreamRef.current);
+        
         screenStreamRef.current = null;
         cameraStreamRef.current = null;
         localStreamRef.current = null;
-    }, [stopAudioAnalyzers, stopStream]);
+
+        // Stop ALL media tracks ever requested during this component session
+        allRequestedStreamsRef.current.forEach((stream) => {
+            try {
+                stream?.getTracks().forEach((track) => {
+                    if (track.readyState !== 'ended') {
+                        track.stop();
+                    }
+                });
+            } catch (err) {
+                console.error("Error stopping track:", err);
+            }
+        });
+        allRequestedStreamsRef.current = [];
+
+        whiteboardHistoryRef.current = { 1: [], 2: [], 3: [], 4: [], 5: [] };
+        setReactions({});
+        setShowWhiteboard(false);
+        setWhiteboardPage(1);
+    }, [localStream, stopAudioAnalyzers, stopStream]);
 
     const handleSignal = useCallback(async (fromId, signalMessage) => {
         if (fromId === socketIdRef.current) return;
@@ -440,8 +673,82 @@ export default function VideoMeetComponent() {
 
         socketRef.current.on('signal', handleSignal);
         socketRef.current.on('chat-message', addMessage);
+        socketRef.current.on('receive-emoji', ({ emoji, socketId }) => {
+            triggerReaction(socketId, emoji);
+        });
+        socketRef.current.on('whiteboard-draw', ({ page, drawData }) => {
+            if (!whiteboardHistoryRef.current[page]) {
+                whiteboardHistoryRef.current[page] = [];
+            }
+            whiteboardHistoryRef.current[page].push(drawData);
+            if (onWhiteboardDrawCallbackRef.current) {
+                onWhiteboardDrawCallbackRef.current(drawData, page);
+            }
+        });
+        socketRef.current.on('whiteboard-clear', ({ page }) => {
+            whiteboardHistoryRef.current[page] = [];
+            if (onWhiteboardClearCallbackRef.current) {
+                onWhiteboardClearCallbackRef.current(page);
+            }
+        });
+        socketRef.current.on('whiteboard-history', ({ history, page, shared }) => {
+            whiteboardHistoryRef.current = history || { 1: [], 2: [], 3: [], 4: [], 5: [] };
+            setWhiteboardPage(page || 1);
+            if (shared) {
+                setShowWhiteboard(true);
+            }
+            if (onWhiteboardHistoryCallbackRef.current) {
+                onWhiteboardHistoryCallbackRef.current(history || { 1: [], 2: [], 3: [], 4: [], 5: [] }, page || 1);
+            }
+        });
+        socketRef.current.on('whiteboard-change-page', (page) => {
+            setWhiteboardPage(page);
+            if (onWhiteboardPageCallbackRef.current) {
+                onWhiteboardPageCallbackRef.current(page);
+            }
+        });
+        socketRef.current.on('whiteboard-toggle-share', ({ shared, presenterName }) => {
+            setShowWhiteboard(shared);
+            if (shared) {
+                showNotice(`${presenterName} started presenting the whiteboard.`, "info");
+            } else {
+                showNotice("Whiteboard presentation ended.", "info");
+            }
+        });
         socketRef.current.on('room-role', (role, hostId) => {
             setRoomRole(role);
+        });
+        socketRef.current.on('room-settings-sync', ({ isLocked, whiteboardLocked, chatAnnouncementsOnly, waitingRoomEnabled }) => {
+            setIsLocked(isLocked);
+            setWhiteboardLocked(whiteboardLocked);
+            setChatAnnouncementsOnly(chatAnnouncementsOnly);
+            setWaitingRoomEnabled(waitingRoomEnabled);
+        });
+        socketRef.current.on('lock-state-changed', (locked) => {
+            setIsLocked(locked);
+            showNotice(locked ? "The host locked the meeting." : "The host unlocked the meeting.", "info");
+        });
+        socketRef.current.on('whiteboard-lock-state', (locked) => {
+            setWhiteboardLocked(locked);
+            showNotice(locked ? "Whiteboard drawing is locked (Host only)." : "Whiteboard drawing is unlocked for everyone.", "info");
+        });
+        socketRef.current.on('chat-announcements-state', (enabled) => {
+            setChatAnnouncementsOnly(enabled);
+            showNotice(enabled ? "Chat is in Announcement Mode (Host only)." : "Chat announcement mode disabled.", "info");
+        });
+        socketRef.current.on('join-error-locked', () => {
+            setWaitingRoom(false);
+            setConnectionStatus("Locked Out");
+            showNotice("This meeting is locked by the host and cannot be joined.", "error");
+            cleanupMeetingRef.current?.();
+            navigate("/home");
+        });
+        socketRef.current.on('disable-video-yourself', () => {
+            setVideo(false);
+            localStreamRef.current?.getVideoTracks().forEach((track) => {
+                track.enabled = false;
+            });
+            showNotice("Host turned off your camera.", "warning");
         });
         socketRef.current.on('pending-guest', (guest) => {
             setPendingGuests((currentGuests) => [
@@ -465,7 +772,7 @@ export default function VideoMeetComponent() {
         socketRef.current.on('waiting-rejected', () => {
             setWaitingRoom(false);
             showNotice("You were not approved for this meeting.", "warning");
-            cleanupMeeting();
+            cleanupMeetingRef.current?.();
             navigate("/home");
         });
         socketRef.current.on('force-mute', () => {
@@ -485,7 +792,7 @@ export default function VideoMeetComponent() {
         socketRef.current.on('participant-kicked', (socketId) => {
             if (socketId === socketIdRef.current) {
                 showNotice("You were removed from the meeting.", "warning");
-                cleanupMeeting();
+                cleanupMeetingRef.current?.();
                 navigate("/home");
             } else {
                 setVideos((currentVideos) => currentVideos.filter((item) => item.socketId !== socketId));
@@ -496,6 +803,7 @@ export default function VideoMeetComponent() {
             socketIdRef.current = socketRef.current.id;
             socketRef.current.emit('join-call', getMeetingLink(code), username.trim() || "Guest");
             setConnectionStatus("Connected");
+            fetchChatHistory(code);
         });
 
         socketRef.current.on('disconnect', () => {
@@ -519,6 +827,8 @@ export default function VideoMeetComponent() {
                 videoRef.current = updatedVideos;
                 return updatedVideos;
             });
+
+            setPendingGuests((currentGuests) => currentGuests.filter((item) => item.socketId !== id));
         });
 
         socketRef.current.on('user-joined', async (id, clients) => {
@@ -532,7 +842,49 @@ export default function VideoMeetComponent() {
                 );
             }
         });
-    }, [addMessage, cleanupMeeting, createOffer, createPeerConnection, getMeetingLink, handleSignal, navigate, showNotice]);
+
+        // ===== RAISE HAND =====
+        socketRef.current.on('hand-raised', ({ socketId, name }) => {
+            setRaisedHands((prev) => ({ ...prev, [socketId]: name }));
+        });
+
+        socketRef.current.on('hand-lowered', ({ socketId }) => {
+            setRaisedHands((prev) => {
+                const next = { ...prev };
+                delete next[socketId];
+                return next;
+            });
+            // If host lowered our hand
+            if (socketId === socketIdRef.current) {
+                setMyHandRaised(false);
+            }
+        });
+
+        socketRef.current.on('raised-hands-sync', (handsMap) => {
+            setRaisedHands(handsMap || {});
+        });
+
+        // ===== BREAKOUT ROOMS =====
+        socketRef.current.on('breakout-assigned', ({ roomId, roomName, members }) => {
+            setMyBreakoutRoom({ roomId, roomName, members });
+            showNotice(`You've been assigned to "${roomName}"!`, "info");
+        });
+
+        socketRef.current.on('breakout-rooms-started', ({ rooms }) => {
+            setBreakoutRooms(rooms);
+            setBreakoutActive(true);
+            setShowBreakoutRooms(true);
+        });
+
+        socketRef.current.on('breakout-rooms-ended', () => {
+            setBreakoutActive(false);
+            setBreakoutRooms({});
+            setMyBreakoutRoom(null);
+            showNotice("Breakout rooms have ended. Welcome back!", "info");
+        });
+
+    }, [addMessage, createOffer, createPeerConnection, fetchChatHistory, getMeetingLink, handleSignal, navigate, showNotice, triggerReaction, username]);
+
 
     const approveGuest = useCallback((socketId) => {
         if (!socketRef.current?.connected) return;
@@ -557,9 +909,32 @@ export default function VideoMeetComponent() {
         setWaitingRoomEnabled((current) => !current);
     }, [getMeetingLink, waitingRoomEnabled]);
 
+    const toggleLockRoom = useCallback(() => {
+        if (!socketRef.current?.connected) return;
+        socketRef.current.emit("toggle-lock-room", { roomPath: getMeetingLink(), enabled: !isLocked });
+        setIsLocked((current) => !current);
+    }, [getMeetingLink, isLocked]);
+
+    const toggleWhiteboardLock = useCallback(() => {
+        if (!socketRef.current?.connected) return;
+        socketRef.current.emit("toggle-whiteboard-lock", { roomPath: getMeetingLink(), enabled: !whiteboardLocked });
+        setWhiteboardLocked((current) => !current);
+    }, [getMeetingLink, whiteboardLocked]);
+
+    const toggleChatAnnouncements = useCallback(() => {
+        if (!socketRef.current?.connected) return;
+        socketRef.current.emit("toggle-chat-announcements", { roomPath: getMeetingLink(), enabled: !chatAnnouncementsOnly });
+        setChatAnnouncementsOnly((current) => !current);
+    }, [getMeetingLink, chatAnnouncementsOnly]);
+
     const muteParticipant = useCallback((socketId) => {
         if (!socketRef.current?.connected) return;
         socketRef.current.emit("mute-participant", { roomPath: getMeetingLink(), socketId });
+    }, [getMeetingLink]);
+
+    const disableVideoParticipant = useCallback((socketId) => {
+        if (!socketRef.current?.connected) return;
+        socketRef.current.emit("disable-video-participant", { roomPath: getMeetingLink(), socketId });
     }, [getMeetingLink]);
 
     const kickParticipant = useCallback((socketId) => {
@@ -641,6 +1016,8 @@ export default function VideoMeetComponent() {
         }
     }, [stopStream, updateLocalStream]);
 
+    stopScreenShareRef.current = stopScreenShare;
+
     const startScreenShare = async () => {
         if (!navigator.mediaDevices?.getDisplayMedia) {
             showNotice("Screen sharing is not supported in this browser.", "warning");
@@ -649,12 +1026,15 @@ export default function VideoMeetComponent() {
 
         try {
             const displayStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+            allRequestedStreamsRef.current.push(displayStream);
             const displayVideoTrack = displayStream.getVideoTracks()[0];
             const micAudioTrack = localStreamRef.current?.getAudioTracks()[0] || getEmptyAudioTrack();
             const shareStream = new MediaStream([displayVideoTrack, micAudioTrack]);
 
             screenStreamRef.current = displayStream;
-            displayVideoTrack.onended = stopScreenShare;
+            displayVideoTrack.onended = () => {
+                stopScreenShareRef.current?.();
+            };
 
             setScreen(true);
             await updateLocalStream(shareStream);
@@ -677,7 +1057,6 @@ export default function VideoMeetComponent() {
     };
 
     const isHost = roomRole === "host";
-    const roomPath = getMeetingLink();
     const participants = useMemo(() => ([
         { id: "local", name: "You", role: isHost ? "host" : "guest" },
         ...videos.map((videoItem) => ({
@@ -688,26 +1067,97 @@ export default function VideoMeetComponent() {
     ]), [isHost, videos]);
 
     const toggleChat = () => {
-        setModalState((currentValue) => !currentValue);
+        setShowChat((currentValue) => !currentValue);
     };
 
-    const setModalState = (nextValue) => {
-        setShowChat((currentValue) => {
-            const resolvedValue = typeof nextValue === "function" ? nextValue(currentValue) : nextValue;
-            showChatRef.current = resolvedValue;
-            if (resolvedValue) {
-                setNewMessages(0);
-            }
-            return resolvedValue;
-        });
-    };
+    // ===== RAISE HAND =====
+    const toggleRaiseHand = useCallback(() => {
+        if (!socketRef.current?.connected) return;
+        const next = !myHandRaised;
+        setMyHandRaised(next);
+        if (next) {
+            socketRef.current.emit('raise-hand');
+            setRaisedHands((prev) => ({ ...prev, [socketIdRef.current]: username || 'You' }));
+        } else {
+            socketRef.current.emit('lower-hand');
+            setRaisedHands((prev) => {
+                const next = { ...prev };
+                delete next[socketIdRef.current];
+                return next;
+            });
+        }
+    }, [myHandRaised, username]);
 
-    const sendMessage = () => {
-        const trimmedMessage = message.trim();
-        if (!trimmedMessage || !socketRef.current?.connected) return;
+    const lowerHandFor = useCallback((socketId) => {
+        if (!socketRef.current?.connected || !isHost) return;
+        socketRef.current.emit('lower-hand-for', { roomPath: getMeetingLink(), socketId });
+    }, [getMeetingLink, isHost]);
 
-        socketRef.current.emit('chat-message', trimmedMessage, username.trim() || "Guest");
-        setMessage("");
+    // ===== BREAKOUT ROOMS =====
+    const createBreakoutRooms = useCallback((rooms) => {
+        if (!socketRef.current?.connected || !isHost) return;
+        socketRef.current.emit('create-breakout-rooms', { roomPath: getMeetingLink(), rooms });
+    }, [getMeetingLink, isHost]);
+
+    const endBreakoutRooms = useCallback(() => {
+        if (!socketRef.current?.connected || !isHost) return;
+        socketRef.current.emit('end-breakout-rooms', { roomPath: getMeetingLink() });
+    }, [getMeetingLink, isHost]);
+
+    // ===== WEBRTC STATS =====
+    const pollPeerStats = useCallback(async () => {
+        const newStats = {};
+        await Promise.allSettled(
+            Object.entries(connectionsRef.current).map(async ([socketId, connection]) => {
+                try {
+                    const stats = await connection.getStats();
+                    let rtt = null, packetLoss = null, resolution = null, framerate = null;
+                    stats.forEach((report) => {
+                        if (report.type === 'candidate-pair' && report.nominated) {
+                            rtt = Math.round((report.currentRoundTripTime ?? 0) * 1000);
+                        }
+                        if (report.type === 'inbound-rtp' && report.kind === 'video') {
+                            packetLoss = report.packetsLost > 0 && report.packetsReceived > 0
+                                ? parseFloat(((report.packetsLost / (report.packetsReceived + report.packetsLost)) * 100).toFixed(1))
+                                : 0;
+                            resolution = report.frameWidth && report.frameHeight
+                                ? `${report.frameWidth}x${report.frameHeight}`
+                                : null;
+                            framerate = report.framesPerSecond ? Math.round(report.framesPerSecond) : null;
+                        }
+                    });
+                    newStats[socketId] = { rtt, packetLoss, resolution, framerate };
+                } catch {}
+            })
+        );
+        setPeerStats(newStats);
+    }, []);
+
+    // Start polling when in meeting
+    React.useEffect(() => {
+        const inMeeting = !askForUsername && !waitingRoom;
+        if (inMeeting) {
+            statsIntervalRef.current = setInterval(pollPeerStats, 4000);
+        } else {
+            clearInterval(statsIntervalRef.current);
+            statsIntervalRef.current = null;
+        }
+        return () => {
+            clearInterval(statsIntervalRef.current);
+        };
+    }, [askForUsername, waitingRoom, pollPeerStats]);
+
+
+
+
+    const sendMessage = (overrideText) => {
+        const textToSend = typeof overrideText === 'string' ? overrideText.trim() : message.trim();
+        if (!textToSend || !socketRef.current?.connected) return;
+
+        socketRef.current.emit('chat-message', textToSend, username.trim() || "Guest");
+        if (typeof overrideText !== 'string') {
+            setMessage("");
+        }
     };
 
     const connect = () => {
@@ -748,10 +1198,16 @@ export default function VideoMeetComponent() {
     }, [prefillUsername]);
 
     useEffect(() => {
+        cleanupMeetingRef.current = cleanupMeeting;
+    }, [cleanupMeeting]);
+
+    useEffect(() => {
         initializePreview();
 
         return () => {
-            cleanupMeeting();
+            if (cleanupMeetingRef.current) {
+                cleanupMeetingRef.current();
+            }
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
@@ -789,7 +1245,7 @@ export default function VideoMeetComponent() {
         {
             id: "local",
             name: "You",
-            stream: localStreamRef.current,
+            stream: localStream,
             videoEnabled: video,
             audioEnabled: audio
         },
@@ -800,7 +1256,7 @@ export default function VideoMeetComponent() {
             videoEnabled: true,
             audioEnabled: true
         }))
-    ]), [audio, video, videos]);
+    ]), [audio, video, videos, localStream]);
 
     const activeSpeaker = useMemo(() => {
         const speaker = participantTiles.find((participant) => participant.id === activeSpeakerId);
@@ -808,353 +1264,116 @@ export default function VideoMeetComponent() {
     }, [activeSpeakerId, participantTiles]);
 
     const secondaryParticipants = useMemo(() => {
+        if (showWhiteboard) return participantTiles;
         return participantTiles.filter((participant) => participant.id !== activeSpeaker?.id);
-    }, [activeSpeaker, participantTiles]);
+    }, [activeSpeaker, participantTiles, showWhiteboard]);
 
     return (
         <Box sx={{ minHeight: '100vh', bgcolor: '#0f0f13', color: 'white' }}>
             {askForUsername ? (
-                <Box sx={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', p: 2 }}>
-                    <Box sx={{ width: '100%', maxWidth: 980, display: 'flex', flexDirection: { xs: 'column', md: 'row' }, gap: 4, alignItems: 'center' }}>
-                        <Box sx={{ flex: 1, width: '100%', position: 'relative', borderRadius: 2, overflow: 'hidden', bgcolor: '#000', aspectRatio: '16/9', boxShadow: '0 10px 40px rgba(0,0,0,0.5)' }}>
-                            <video ref={localVideoRef} autoPlay muted playsInline style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                            <Box sx={{ position: 'absolute', top: 16, left: 16, bgcolor: 'rgba(0,0,0,0.6)', color: 'white', px: 1.5, py: 0.5, borderRadius: 1 }}>
-                                <Typography variant="caption">{videoAvailable || audioAvailable ? "Preview" : "No camera or microphone"}</Typography>
-                            </Box>
-                            <Box sx={{ position: 'absolute', bottom: 16, left: '50%', transform: 'translateX(-50%)', display: 'flex', gap: 2 }}>
-                                <IconButton disabled={!videoAvailable} sx={{ bgcolor: video ? 'rgba(255,255,255,0.1)' : '#ea4335', color: 'white', '&:hover': { bgcolor: video ? 'rgba(255,255,255,0.2)' : '#d93025' } }} onClick={handleVideo}>
-                                    {video ? <VideocamIcon /> : <VideocamOffIcon />}
-                                </IconButton>
-                                <IconButton disabled={!audioAvailable} sx={{ bgcolor: audio ? 'rgba(255,255,255,0.1)' : '#ea4335', color: 'white', '&:hover': { bgcolor: audio ? 'rgba(255,255,255,0.2)' : '#d93025' } }} onClick={handleAudio}>
-                                    {audio ? <MicIcon /> : <MicOffIcon />}
-                                </IconButton>
-                            </Box>
-                        </Box>
-
-                        <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 2.5, width: '100%', maxWidth: 420, bgcolor: 'rgba(255,255,255,0.03)', p: 4, borderRadius: 2, border: '1px solid rgba(255,255,255,0.1)' }}>
-                            <Typography variant="h4" sx={{ fontWeight: 'bold', color: '#FF9839', textAlign: 'center' }}>
-                                Ready to join?
-                            </Typography>
-                            <Typography variant="body1" sx={{ color: 'rgba(255,255,255,0.6)', textAlign: 'center' }}>
-                                Use the generated meeting code, enter your own code, or share the current meeting link.
-                            </Typography>
-
-                            <TextField
-                                value={username}
-                                onChange={e => setUsername(e.target.value)}
-                                placeholder="Your Name"
-                                variant="outlined"
-                                fullWidth
-                                sx={{
-                                    input: { color: 'white' },
-                                    '& .MuiOutlinedInput-root': {
-                                        '& fieldset': { borderColor: 'rgba(255,255,255,0.2)', borderRadius: 2 },
-                                        '&:hover fieldset': { borderColor: '#FF9839' },
-                                        '&.Mui-focused fieldset': { borderColor: '#FF9839' },
-                                    }
-                                }}
-                            />
-
-                            <Box sx={{ display: 'flex', gap: 1, alignItems: 'stretch' }}>
-                                <TextField
-                                    value={meetingCodeInput}
-                                    onChange={e => setMeetingCodeInput(e.target.value)}
-                                    onBlur={handleApplyMeetingCode}
-                                    onKeyDown={(e) => { if (e.key === 'Enter') handleApplyMeetingCode(); }}
-                                    placeholder="Meeting code"
-                                    variant="outlined"
-                                    error={Boolean(meetingCodeError)}
-                                    helperText={meetingCodeError}
-                                    fullWidth
-                                    sx={{
-                                        input: { color: 'white' },
-                                        '& .MuiFormHelperText-root': { color: '#ffb36b' },
-                                        '& .MuiOutlinedInput-root': {
-                                            '& fieldset': { borderColor: 'rgba(255,255,255,0.2)', borderRadius: 2 },
-                                            '&:hover fieldset': { borderColor: '#FF9839' },
-                                            '&.Mui-focused fieldset': { borderColor: '#FF9839' },
-                                        }
-                                    }}
-                                />
-                                <IconButton
-                                    aria-label="Generate random meeting code"
-                                    onClick={handleGenerateMeetingCode}
-                                    sx={{ bgcolor: 'rgba(255,255,255,0.08)', color: '#FF9839', borderRadius: 2, width: 56, height: 56, '&:hover': { bgcolor: 'rgba(255,255,255,0.14)' } }}
-                                >
-                                    <ShuffleIcon />
-                                </IconButton>
-                            </Box>
-
-                            <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', bgcolor: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 2, p: 1.5 }}>
-                                <Box sx={{ minWidth: 0, flex: 1 }}>
-                                    <Typography variant="caption" sx={{ color: 'rgba(255,255,255,0.5)', display: 'block' }}>
-                                        Current meeting link
-                                    </Typography>
-                                    <Typography variant="body2" noWrap sx={{ color: 'white' }}>
-                                        {getMeetingLink()}
-                                    </Typography>
-                                </Box>
-                                <IconButton aria-label="Copy meeting link" onClick={handleCopyMeetingLink} sx={{ color: '#FF9839', flexShrink: 0 }}>
-                                    <ContentCopyIcon />
-                                </IconButton>
-                                <IconButton aria-label="Share meeting link" onClick={handleShareMeetingLink} sx={{ color: '#FF9839', flexShrink: 0 }}>
-                                    <ShareIcon />
-                                </IconButton>
-                            </Box>
-
-                            <Button
-                                variant="contained"
-                                size="large"
-                                onClick={connect}
-                                disabled={!username.trim() || Boolean(meetingCodeError) || !isMeetingCodeValid(cleanMeetingCode(meetingCodeInput))}
-                                sx={{ bgcolor: '#D97500', '&:hover': { bgcolor: '#b86400' }, py: 1.5, fontSize: '1.1rem', borderRadius: 8, textTransform: 'none', boxShadow: '0 4px 15px rgba(217, 117, 0, 0.3)' }}
-                            >
-                                Join Meeting
-                            </Button>
-                        </Box>
-                    </Box>
-                </Box>
+                <LobbyView
+                    localVideoRef={localVideoRef}
+                    videoAvailable={videoAvailable}
+                    audioAvailable={audioAvailable}
+                    video={video}
+                    audio={audio}
+                    handleVideo={handleVideo}
+                    handleAudio={handleAudio}
+                    username={username}
+                    setUsername={setUsername}
+                    meetingCodeInput={meetingCodeInput}
+                    setMeetingCodeInput={setMeetingCodeInput}
+                    handleApplyMeetingCode={handleApplyMeetingCode}
+                    meetingCodeError={meetingCodeError}
+                    handleGenerateMeetingCode={handleGenerateMeetingCode}
+                    getMeetingLink={getMeetingLink}
+                    handleCopyMeetingLink={handleCopyMeetingLink}
+                    handleShareMeetingLink={handleShareMeetingLink}
+                    connect={connect}
+                    isMeetingCodeValid={isMeetingCodeValid}
+                    cleanMeetingCode={cleanMeetingCode}
+                />
             ) : waitingRoom ? (
-                <Box sx={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', p: 2 }}>
-                    <Box sx={{ width: '100%', maxWidth: 720, bgcolor: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 3, p: 4, textAlign: 'center' }}>
-                        <Typography variant="h4" sx={{ fontWeight: 'bold', color: '#FF9839', mb: 2 }}>
-                            Waiting room
-                        </Typography>
-                        <Typography variant="body1" sx={{ color: 'rgba(255,255,255,0.7)' }}>
-                            The host has been notified. You will join the meeting after approval.
-                        </Typography>
-                    </Box>
-                </Box>
+                <WaitingRoomView />
             ) : (
-                <Box sx={{ height: '100vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-                    <Box sx={{ px: 2, py: 1.5, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 2, borderBottom: '1px solid rgba(255,255,255,0.06)', bgcolor: 'rgba(0,0,0,0.35)' }}>
-                        <Box sx={{ minWidth: 0 }}>
-                            <Typography variant="body2" noWrap sx={{ color: 'white', fontWeight: 600 }}>
-                                Meeting {meetingCode}
-                            </Typography>
-                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-                                <Typography variant="caption" sx={{ color: connectionStatus === "Connected" ? '#71d98a' : '#ffb36b' }}>
-                                    {connectionStatus}
-                                </Typography>
-                                <Typography variant="caption" sx={{ color: isHost ? '#71d98a' : '#ffb36b', bgcolor: 'rgba(255,255,255,0.08)', px: 1, py: 0.3, borderRadius: 1 }}>
-                                    {isHost ? "Host" : "Guest"}
-                                </Typography>
-                            </Box>
-                        </Box>
-                        <Box sx={{ display: 'flex', gap: 1 }}>
-                            {isHost && (
-                                <>
-                                    <Button size="small" variant="outlined" onClick={toggleWaitingRoom} sx={{ color: '#FF9839', borderColor: '#FF9839', textTransform: 'none' }}>
-                                        {waitingRoomEnabled ? "Waiting Room On" : "Waiting Room Off"}
-                                    </Button>
-                                    <Button size="small" variant="outlined" onClick={muteAll} sx={{ color: '#FF9839', borderColor: '#FF9839', textTransform: 'none' }}>
-                                        Mute All
-                                    </Button>
-                                </>
-                            )}
-                            <IconButton aria-label="Participants" size="small" onClick={() => setShowParticipants((current) => !current)} sx={{ color: '#FF9839' }}>
-                                <PeopleIcon fontSize="small" />
-                            </IconButton>
-                            <IconButton aria-label="Copy meeting link" size="small" onClick={handleCopyMeetingLink} sx={{ color: '#FF9839' }}>
-                                <ContentCopyIcon fontSize="small" />
-                            </IconButton>
-                            <IconButton aria-label="Share meeting link" size="small" onClick={handleShareMeetingLink} sx={{ color: '#FF9839' }}>
-                                <ShareIcon fontSize="small" />
-                            </IconButton>
-                        </Box>
-                    </Box>
+                <MeetingView
+                    meetingCode={meetingCode}
+                    connectionStatus={connectionStatus}
+                    isHost={isHost}
+                    waitingRoomEnabled={waitingRoomEnabled}
+                    toggleWaitingRoom={toggleWaitingRoom}
+                    muteAll={muteAll}
+                    showParticipants={showParticipants}
+                    setShowParticipants={setShowParticipants}
+                    handleCopyMeetingLink={handleCopyMeetingLink}
+                    handleShareMeetingLink={handleShareMeetingLink}
+                    pendingGuests={pendingGuests}
+                    approveGuest={approveGuest}
+                    rejectGuest={rejectGuest}
+                    participants={participants}
+                    muteParticipant={muteParticipant}
+                    kickParticipant={kickParticipant}
+                    activeSpeaker={activeSpeaker}
+                    activeSpeakerId={activeSpeakerId}
+                    setActiveSpeakerId={setActiveSpeakerId}
+                    video={video}
+                    audio={audio}
+                    handleVideo={handleVideo}
+                    handleAudio={handleAudio}
+                    screen={screen}
+                    screenAvailable={screenAvailable}
+                    handleScreen={handleScreen}
+                    showChat={showChat}
+                    setShowChat={setShowChat}
+                    toggleChat={toggleChat}
+                    newMessages={newMessages}
+                    handleEndCall={handleEndCall}
+                    messages={messages}
+                    message={message}
+                    setMessage={setMessage}
+                    sendMessage={sendMessage}
+                    username={username}
+                    chatBottomRef={chatBottomRef}
+                    secondaryParticipants={secondaryParticipants}
+                    participantTiles={participantTiles}
+                    videoAvailable={videoAvailable}
+                    audioAvailable={audioAvailable}
+                    isRecording={isRecording}
+                    handleRecording={handleRecording}
+                    reactions={reactions}
+                    sendEmoji={sendEmoji}
+                    showWhiteboard={showWhiteboard}
+                    setShowWhiteboard={toggleWhiteboardShare}
+                    isLocked={isLocked}
+                    toggleLockRoom={toggleLockRoom}
+                    whiteboardLocked={whiteboardLocked}
+                    toggleWhiteboardLock={toggleWhiteboardLock}
+                    chatAnnouncementsOnly={chatAnnouncementsOnly}
+                    toggleChatAnnouncements={toggleChatAnnouncements}
+                    disableVideoParticipant={disableVideoParticipant}
+                    whiteboardHistoryRef={whiteboardHistoryRef}
+                    onWhiteboardDrawCallbackRef={onWhiteboardDrawCallbackRef}
+                    onWhiteboardClearCallbackRef={onWhiteboardClearCallbackRef}
+                    onWhiteboardHistoryCallbackRef={onWhiteboardHistoryCallbackRef}
+                    onWhiteboardPageCallbackRef={onWhiteboardPageCallbackRef}
+                    whiteboardRef={whiteboardRef}
+                    whiteboardPage={whiteboardPage}
+                    changeWhiteboardPage={changeWhiteboardPage}
+                    socket={socketRef.current}
+                    raisedHands={raisedHands}
+                    myHandRaised={myHandRaised}
+                    toggleRaiseHand={toggleRaiseHand}
+                    lowerHandFor={lowerHandFor}
+                    breakoutRooms={breakoutRooms}
+                    breakoutActive={breakoutActive}
+                    myBreakoutRoom={myBreakoutRoom}
+                    showBreakoutRooms={showBreakoutRooms}
+                    setShowBreakoutRooms={setShowBreakoutRooms}
+                    createBreakoutRooms={createBreakoutRooms}
+                    endBreakoutRooms={endBreakoutRooms}
+                    peerStats={peerStats}
+                />
 
-                    {isHost && pendingGuests.length > 0 && (
-                        <Box sx={{ px: 2, pt: 2, display: 'flex', flexWrap: 'wrap', gap: 1.5 }}>
-                            {pendingGuests.map((guest) => (
-                                <Box key={guest.socketId} sx={{ display: 'flex', alignItems: 'center', gap: 1, bgcolor: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: 2, px: 1.5, py: 1 }}>
-                                    <Typography variant="body2" sx={{ color: 'white', fontWeight: 600 }}>
-                                        {guest.name}
-                                    </Typography>
-                                    <Button size="small" onClick={() => approveGuest(guest.socketId)} sx={{ color: '#71d98a', textTransform: 'none' }}>
-                                        Approve
-                                    </Button>
-                                    <Button size="small" onClick={() => rejectGuest(guest.socketId)} sx={{ color: '#ff7b72', textTransform: 'none' }}>
-                                        Reject
-                                    </Button>
-                                </Box>
-                            ))}
-                        </Box>
-                    )}
-
-                    <Box sx={{ flex: 1, display: 'flex', overflow: 'hidden', position: 'relative', p: { xs: 1, sm: 2 }, gap: 2, flexDirection: { xs: 'column', xl: 'row' } }}>
-                        <Box sx={{ flex: 1.8, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
-                            <Box sx={{ minHeight: { xs: 300, sm: 420 }, borderRadius: 3, overflow: 'hidden', position: 'relative', bgcolor: 'black', boxShadow: '0 10px 30px rgba(0,0,0,0.35)', border: '1px solid rgba(255,255,255,0.08)' }}>
-                                <video
-                                    ref={ref => { if (ref && activeSpeaker?.stream) ref.srcObject = activeSpeaker.stream; }}
-                                    autoPlay
-                                    muted={activeSpeaker?.id === "local"}
-                                    playsInline
-                                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                                />
-                                <Box sx={{ position: 'absolute', top: 16, left: 16, bgcolor: 'rgba(0,0,0,0.65)', color: 'white', px: 1.5, py: 0.5, borderRadius: 1 }}>
-                                    <Typography variant="caption" sx={{ letterSpacing: 0.5 }}>
-                                        Speaker view {isHost ? "| Host" : "| Guest"}
-                                    </Typography>
-                                </Box>
-                                <Box sx={{ position: 'absolute', bottom: 16, left: 16, display: 'flex', alignItems: 'center', gap: 1, bgcolor: 'rgba(0,0,0,0.6)', color: 'white', px: 2, py: 0.5, borderRadius: 1 }}>
-                                    <Typography variant="body2">{activeSpeaker?.name || "You"}</Typography>
-                                    {activeSpeaker?.id === "local" && !audio && <MicOffIcon sx={{ fontSize: 16, color: '#ff7b72' }} />}
-                                    {activeSpeaker?.id === "local" && !video && <VideocamOffIcon sx={{ fontSize: 16, color: '#ff7b72' }} />}
-                                </Box>
-                                {participantTiles.length === 1 && (
-                                    <Typography sx={{ position: 'absolute', top: 56, left: 16, right: 16, bgcolor: 'rgba(0,0,0,0.45)', color: 'rgba(255,255,255,0.85)', px: 2, py: 1, borderRadius: 1 }}>
-                                        Waiting for others to join...
-                                    </Typography>
-                                )}
-                            </Box>
-                        </Box>
-
-                        {showParticipants && (
-                        <Box sx={{ width: { xs: '100%', xl: 360 }, minWidth: { xs: '100%', xl: 360 }, maxWidth: { xs: '100%', xl: 360 }, display: 'flex', flexDirection: 'column', gap: 1.5, overflowY: 'auto', bgcolor: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: 3, p: 2 }}>
-                            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                                <Typography variant="h6" sx={{ fontWeight: 700 }}>
-                                    Participants
-                                </Typography>
-                                <Typography variant="caption" sx={{ color: 'rgba(255,255,255,0.6)' }}>
-                                    {participants.length} in room
-                                </Typography>
-                            </Box>
-                            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-                                {participants.map((participant) => (
-                                    <Box key={participant.id} sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, bgcolor: 'rgba(255,255,255,0.04)', borderRadius: 2, px: 1.5, py: 1 }}>
-                                        <Box sx={{ minWidth: 0 }}>
-                                            <Typography variant="body2" sx={{ color: 'white', fontWeight: 600 }} noWrap>
-                                                {participant.name}
-                                            </Typography>
-                                            <Typography variant="caption" sx={{ color: participant.role === "host" ? '#71d98a' : '#ffb36b' }}>
-                                                {participant.role === "host" ? "Host" : "Guest"}
-                                            </Typography>
-                                        </Box>
-                                        <Box sx={{ display: 'flex', gap: 0.5 }}>
-                                            {isHost && participant.id !== "local" && (
-                                                <>
-                                                    <IconButton size="small" onClick={() => muteParticipant(participant.id)} sx={{ color: '#FF9839' }}>
-                                                        <PersonOffIcon fontSize="small" />
-                                                    </IconButton>
-                                                    <IconButton size="small" onClick={() => kickParticipant(participant.id)} sx={{ color: '#ff7b72' }}>
-                                                        <ShieldIcon fontSize="small" />
-                                                    </IconButton>
-                                                </>
-                                            )}
-                                        </Box>
-                                    </Box>
-                                ))}
-                            </Box>
-                        </Box>
-                        )}
-
-                        <Box sx={{ flex: 1, minWidth: { xs: '100%', xl: 320 }, maxWidth: { xs: '100%', xl: 420 }, display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', sm: 'repeat(3, minmax(0, 1fr))', xl: '1fr' }, gap: 1.5, alignContent: 'start', overflowY: 'auto' }}>
-                            {secondaryParticipants.map((participant) => (
-                                <Box
-                                    key={participant.id}
-                                    onClick={() => setActiveSpeakerId(participant.id)}
-                                    sx={{
-                                        minHeight: { xs: 120, sm: 140, xl: 160 },
-                                        borderRadius: 2,
-                                        overflow: 'hidden',
-                                        position: 'relative',
-                                        bgcolor: 'black',
-                                        cursor: 'pointer',
-                                        border: participant.id === activeSpeakerId ? '2px solid #FF9839' : '1px solid rgba(255,255,255,0.08)',
-                                        boxShadow: participant.id === activeSpeakerId ? '0 0 0 1px rgba(255,152,57,0.35)' : 'none'
-                                    }}
-                                >
-                                    {participant.stream && (
-                                        <video
-                                            ref={ref => { if (ref && participant.stream) ref.srcObject = participant.stream; }}
-                                            autoPlay
-                                            muted={participant.id === "local"}
-                                            playsInline
-                                            style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                                        />
-                                    )}
-                                    <Typography sx={{ position: 'absolute', bottom: 10, left: 10, bgcolor: 'rgba(0,0,0,0.6)', color: 'white', px: 1.5, py: 0.4, borderRadius: 1, fontSize: 13 }}>
-                                        {participant.name}
-                                    </Typography>
-                                    {isHost && participant.id !== "local" && (
-                                        <Button
-                                            size="small"
-                                            onClick={(e) => {
-                                                e.stopPropagation();
-                                                kickParticipant(participant.id);
-                                            }}
-                                            sx={{ position: 'absolute', top: 8, right: 8, bgcolor: 'rgba(0,0,0,0.65)', color: '#ff7b72', textTransform: 'none', minWidth: 0, px: 1 }}
-                                        >
-                                            Kick
-                                        </Button>
-                                    )}
-                                </Box>
-                            ))}
-                        </Box>
-
-                        {showChat && (
-                            <Box sx={{ width: { xs: '100%', sm: 360 }, display: 'flex', flexDirection: 'column', bgcolor: 'rgba(15,15,19,0.97)', borderRadius: { xs: 0, sm: 2 }, border: '1px solid rgba(255,255,255,0.1)', position: { xs: 'absolute', sm: 'relative' }, inset: { xs: 0, sm: 'auto' }, zIndex: 10, backdropFilter: 'blur(10px)', boxShadow: '-5px 0 20px rgba(0,0,0,0.5)' }}>
-                                <Box sx={{ p: 2, borderBottom: '1px solid rgba(255,255,255,0.1)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                    <Typography variant="h6" sx={{ fontWeight: 'bold' }}>Meeting Chat</Typography>
-                                    <IconButton size="small" sx={{ color: 'white' }} onClick={() => setModalState(false)}>
-                                        <CloseIcon fontSize="small" />
-                                    </IconButton>
-                                </Box>
-
-                                <Box sx={{ flex: 1, overflowY: 'auto', p: 2, display: 'flex', flexDirection: 'column', gap: 2 }}>
-                                    {messages.length !== 0 ? messages.map((item, index) => (
-                                        <Box key={`${item.sender}-${index}`} sx={{ alignSelf: item.sender === username ? 'flex-end' : 'flex-start', bgcolor: item.sender === username ? '#D97500' : 'rgba(255,255,255,0.1)', px: 2, py: 1, borderRadius: 2, maxWidth: '85%' }}>
-                                            <Typography variant="caption" sx={{ fontWeight: 'bold', color: 'rgba(255,255,255,0.7)', display: 'block', mb: 0.5 }}>{item.sender}</Typography>
-                                            <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{item.data}</Typography>
-                                        </Box>
-                                    )) : (
-                                        <Typography variant="body2" sx={{ color: 'rgba(255,255,255,0.5)', textAlign: 'center', mt: 4 }}>No messages yet</Typography>
-                                    )}
-                                    <Box ref={chatBottomRef} />
-                                </Box>
-
-                                <Box sx={{ p: 2, borderTop: '1px solid rgba(255,255,255,0.1)', display: 'flex', gap: 1 }}>
-                                    <TextField
-                                        value={message}
-                                        onChange={(e) => setMessage(e.target.value)}
-                                        placeholder="Type a message..."
-                                        variant="outlined"
-                                        size="small"
-                                        fullWidth
-                                        onKeyDown={(e) => { if (e.key === 'Enter') sendMessage(); }}
-                                        sx={{ input: { color: 'white' }, '& .MuiOutlinedInput-root': { '& fieldset': { borderColor: 'rgba(255,255,255,0.2)', borderRadius: 8 }, '&:hover fieldset': { borderColor: '#FF9839' }, '&.Mui-focused fieldset': { borderColor: '#FF9839' } } }}
-                                    />
-                                    <Button variant="contained" disabled={!message.trim()} onClick={sendMessage} sx={{ bgcolor: '#D97500', '&:hover': { bgcolor: '#b86400' }, minWidth: 0, px: 3, borderRadius: 8 }}>
-                                        Send
-                                    </Button>
-                                </Box>
-                            </Box>
-                        )}
-                    </Box>
-
-                    <Box sx={{ p: 2, display: 'flex', justifyContent: 'center', alignItems: 'center', flexWrap: 'wrap', gap: { xs: 1, sm: 2 }, bgcolor: 'rgba(0,0,0,0.6)', backdropFilter: 'blur(10px)', borderTop: '1px solid rgba(255,255,255,0.05)' }}>
-                        <IconButton disabled={!videoAvailable} onClick={handleVideo} sx={{ bgcolor: video ? 'rgba(255,255,255,0.1)' : '#ea4335', color: 'white', '&:hover': { bgcolor: video ? 'rgba(255,255,255,0.2)' : '#d93025' }, width: 50, height: 50 }}>
-                            {video ? <VideocamIcon /> : <VideocamOffIcon />}
-                        </IconButton>
-                        <IconButton disabled={!audioAvailable} onClick={handleAudio} sx={{ bgcolor: audio ? 'rgba(255,255,255,0.1)' : '#ea4335', color: 'white', '&:hover': { bgcolor: audio ? 'rgba(255,255,255,0.2)' : '#d93025' }, width: 50, height: 50 }}>
-                            {audio ? <MicIcon /> : <MicOffIcon />}
-                        </IconButton>
-                        {screenAvailable && (
-                            <IconButton onClick={handleScreen} sx={{ bgcolor: screen ? '#D97500' : 'rgba(255,255,255,0.1)', color: 'white', '&:hover': { bgcolor: screen ? '#b86400' : 'rgba(255,255,255,0.2)' }, width: 50, height: 50 }}>
-                                {screen ? <StopScreenShareIcon /> : <ScreenShareIcon />}
-                            </IconButton>
-                        )}
-                        <Badge badgeContent={newMessages} max={99} color="error">
-                            <IconButton onClick={toggleChat} sx={{ bgcolor: showChat ? 'rgba(255,255,255,0.2)' : 'rgba(255,255,255,0.1)', color: 'white', '&:hover': { bgcolor: 'rgba(255,255,255,0.2)' }, width: 50, height: 50 }}>
-                                <ChatIcon />
-                            </IconButton>
-                        </Badge>
-                        <IconButton onClick={handleEndCall} sx={{ bgcolor: '#ea4335', color: 'white', '&:hover': { bgcolor: '#d93025' }, width: 60, height: 50, borderRadius: 8, px: 3, ml: { xs: 0, sm: 2 } }}>
-                            <CallEndIcon />
-                        </IconButton>
-                    </Box>
-                </Box>
             )}
 
             <Snackbar

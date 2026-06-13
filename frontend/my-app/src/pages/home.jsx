@@ -1,4 +1,5 @@
 import React, { useContext, useEffect, useState } from 'react'
+import { useForm } from 'react-hook-form';
 import withAuth from '../utils/withAuth'
 import { useNavigate } from 'react-router-dom'
 import "../App.css";
@@ -20,15 +21,26 @@ function HomeComponent() {
     const [meetingCode, setMeetingCode] = useState("");
     const [profile, setProfile] = useState({ name: "", username: localStorage.getItem("username") || "" });
     const [profileImage, setProfileImage] = useState("");
-    const [currentPassword, setCurrentPassword] = useState("");
-    const [newUsername, setNewUsername] = useState("");
-    const [newPassword, setNewPassword] = useState("");
-    const [confirmPassword, setConfirmPassword] = useState("");
     const [profileMessage, setProfileMessage] = useState("");
     const [profileError, setProfileError] = useState("");
-    const [isPasswordUpdating, setIsPasswordUpdating] = useState(false);
+    const [isProfileUpdating, setIsProfileUpdating] = useState(false);
     const [snackbarOpen, setSnackbarOpen] = useState(false);
     const [profileAnchorEl, setProfileAnchorEl] = useState(null);
+
+    const { register: registerUsername, handleSubmit: handleSubmitUsername, reset: resetUsername } = useForm({
+        defaultValues: {
+            newUsername: "",
+            currentPasswordForUsername: ""
+        }
+    });
+
+    const { register: registerPassword, handleSubmit: handleSubmitPassword, reset: resetPassword } = useForm({
+        defaultValues: {
+            currentPasswordForPassword: "",
+            newPassword: "",
+            confirmPassword: ""
+        }
+    });
 
 
     const {addToUserHistory, changePassword, changeUsername, getUserProfile, handleLogout} = useContext(AuthContext);
@@ -111,15 +123,11 @@ function HomeComponent() {
         reader.readAsDataURL(file);
     }
 
-    const handlePasswordChange = async () => {
+    const handlePasswordChange = async (data) => {
         setProfileError("");
         setProfileMessage("");
 
-        if (!currentPassword || !newPassword || !confirmPassword) {
-            setProfileError("Fill all password fields.");
-            setSnackbarOpen(true);
-            return;
-        }
+        const { currentPasswordForPassword, newPassword, confirmPassword } = data;
 
         if (newPassword.length < 6) {
             setProfileError("New password must be at least 6 characters.");
@@ -133,31 +141,25 @@ function HomeComponent() {
             return;
         }
 
-        setIsPasswordUpdating(true);
+        setIsProfileUpdating(true);
 
         try {
-            const result = await changePassword(currentPassword, newPassword);
+            const result = await changePassword(currentPasswordForPassword, newPassword);
             setProfileMessage(result.message || "Password changed successfully.");
-            setCurrentPassword("");
-            setNewPassword("");
-            setConfirmPassword("");
+            resetPassword({ currentPasswordForPassword: "", newPassword: "", confirmPassword: "" });
         } catch (error) {
             setProfileError(error.response?.data?.message || "Password change failed.");
         } finally {
-            setIsPasswordUpdating(false);
+            setIsProfileUpdating(false);
             setSnackbarOpen(true);
         }
     }
 
-    const handleUsernameChange = async () => {
+    const handleUsernameChange = async (data) => {
         setProfileError("");
         setProfileMessage("");
 
-        if (!currentPassword || !newUsername) {
-            setProfileError("Fill current password and new username.");
-            setSnackbarOpen(true);
-            return;
-        }
+        const { currentPasswordForUsername, newUsername } = data;
 
         if (newUsername.trim().length < 3) {
             setProfileError("Username must be at least 3 characters.");
@@ -165,20 +167,19 @@ function HomeComponent() {
             return;
         }
 
-        setIsPasswordUpdating(true);
+        setIsProfileUpdating(true);
 
         try {
-            const result = await changeUsername(currentPassword, newUsername.trim());
+            const result = await changeUsername(currentPasswordForUsername, newUsername.trim());
             const updatedUsername = result.username || newUsername.trim();
             setProfile((currentProfile) => ({ ...currentProfile, username: updatedUsername }));
             localStorage.setItem("username", updatedUsername);
-            setNewUsername("");
-            setCurrentPassword("");
+            resetUsername({ newUsername: "", currentPasswordForUsername: "" });
             setProfileMessage(result.message || "Username changed successfully.");
         } catch (error) {
             setProfileError(error.response?.data?.message || "Username change failed.");
         } finally {
-            setIsPasswordUpdating(false);
+            setIsProfileUpdating(false);
             setSnackbarOpen(true);
         }
     }
@@ -296,14 +297,33 @@ function HomeComponent() {
                     />
 
                     <TextField
-                        value={newUsername}
-                        onChange={(e) => setNewUsername(e.target.value)}
                         placeholder="New username"
                         autoComplete="off"
                         variant="outlined"
                         fullWidth
+                        {...registerUsername("newUsername", { required: true })}
                         sx={{ input: { color: 'white' }, '& .MuiOutlinedInput-root fieldset': { borderColor: 'rgba(255,255,255,0.18)' } }}
                     />
+                    <TextField
+                        type="password"
+                        placeholder="Current password"
+                        autoComplete="current-password"
+                        variant="outlined"
+                        fullWidth
+                        {...registerUsername("currentPasswordForUsername", { required: true })}
+                        sx={{ input: { color: 'white' }, '& .MuiOutlinedInput-root fieldset': { borderColor: 'rgba(255,255,255,0.18)' } }}
+                    />
+                    <Button
+                        variant="contained"
+                        disabled={isProfileUpdating}
+                        onClick={handleSubmitUsername(handleUsernameChange)}
+                        sx={{ bgcolor: '#D97500', '&:hover': { bgcolor: '#b86400' }, borderRadius: 2, textTransform: 'none', py: 1 }}
+                    >
+                        {isProfileUpdating ? "Updating..." : "Update Username"}
+                    </Button>
+
+                    <Box sx={{ height: '1px', bgcolor: 'rgba(255,255,255,0.08)' }} />
+
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                         <LockResetIcon sx={{ color: '#FF9839' }} />
                         <Typography variant="h6" sx={{ fontWeight: 700 }}>
@@ -313,42 +333,39 @@ function HomeComponent() {
 
                     <TextField
                         type="password"
-                        value={currentPassword}
-                        onChange={(e) => setCurrentPassword(e.target.value)}
                         placeholder="Current password"
                         autoComplete="current-password"
                         variant="outlined"
                         fullWidth
+                        {...registerPassword("currentPasswordForPassword", { required: true })}
                         sx={{ input: { color: 'white' }, '& .MuiOutlinedInput-root fieldset': { borderColor: 'rgba(255,255,255,0.18)' } }}
                     />
                     <TextField
                         type="password"
-                        value={newPassword}
-                        onChange={(e) => setNewPassword(e.target.value)}
                         placeholder="New password"
                         autoComplete="new-password"
                         variant="outlined"
                         fullWidth
+                        {...registerPassword("newPassword", { required: true })}
                         sx={{ input: { color: 'white' }, '& .MuiOutlinedInput-root fieldset': { borderColor: 'rgba(255,255,255,0.18)' } }}
                     />
                     <TextField
                         type="password"
-                        value={confirmPassword}
-                        onChange={(e) => setConfirmPassword(e.target.value)}
                         placeholder="Confirm new password"
                         autoComplete="new-password"
                         variant="outlined"
                         fullWidth
+                        {...registerPassword("confirmPassword", { required: true })}
                         sx={{ input: { color: 'white' }, '& .MuiOutlinedInput-root fieldset': { borderColor: 'rgba(255,255,255,0.18)' } }}
                     />
 
                     <Button
                         variant="contained"
-                        disabled={isPasswordUpdating}
-                        onClick={handlePasswordChange}
-                        sx={{ bgcolor: '#D97500', '&:hover': { bgcolor: '#b86400' }, borderRadius: 2, textTransform: 'none', py: 1.2 }}
+                        disabled={isProfileUpdating}
+                        onClick={handleSubmitPassword(handlePasswordChange)}
+                        sx={{ bgcolor: '#D97500', '&:hover': { bgcolor: '#b86400' }, borderRadius: 2, textTransform: 'none', py: 1 }}
                     >
-                        {isPasswordUpdating ? "Updating..." : "Update"}
+                        {isProfileUpdating ? "Updating..." : "Update Password"}
                     </Button>
                 </Box>
             </Popover>

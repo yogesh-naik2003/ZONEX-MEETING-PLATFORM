@@ -1,5 +1,6 @@
 import httpStatus from "http-status";
 import { User } from "../models/user.model.js";
+import jwt from "jsonwebtoken";
 
 const requireAuth = async (req, res, next) => {
     const token = req.cookies?.token;
@@ -9,7 +10,8 @@ const requireAuth = async (req, res, next) => {
     }
 
     try {
-        const user = await User.findOne({ token });
+        const decoded = jwt.verify(token, process.env.JWT_SECRET || "fallbacksecret");
+        const user = await User.findById(decoded.id);
 
         if (!user) {
             return res.status(httpStatus.UNAUTHORIZED).json({ message: "Unauthorized" });
@@ -18,7 +20,7 @@ const requireAuth = async (req, res, next) => {
         req.user = user;
         next();
     } catch (error) {
-        return res.status(httpStatus.INTERNAL_SERVER_ERROR).json({ message: `Something went wrong ${error}` });
+        return res.status(httpStatus.UNAUTHORIZED).json({ message: "Unauthorized / Session Expired" });
     }
 };
 

@@ -57,13 +57,28 @@ export const connectToSocket = (server) => {
             if (roomState[path] === undefined) {
                 roomState[path] = {
                     hostId: socket.id,
-                    waitingRoomEnabled: true
+                    waitingRoomEnabled: true,
+                    whiteboardHistory: { 1: [], 2: [], 3: [], 4: [], 5: [] },
+                    whiteboardPage: 1,
+                    whiteboardShared: false,
+                    isLocked: false,
+                    whiteboardLocked: false,
+                    chatAnnouncementsOnly: false,
+                    raisedHands: {},
+                    breakoutRooms: {},
+                    breakoutActive: false
                 }
+            }
+
+            // Meeting Lock Guard
+            const isHost = roomState[path].hostId === socket.id;
+            if (roomState[path].isLocked && !isHost) {
+                io.to(socket.id).emit("join-error-locked");
+                return;
             }
 
             timeOnline[socket.id] = new Date();
 
-            const isHost = roomState[path].hostId === socket.id;
             const guestRecord = { socketId: socket.id, name: displayName || "Guest", path };
 
             socket.data.roomPath = path;
@@ -75,6 +90,14 @@ export const connectToSocket = (server) => {
                 connections[path].push(socket.id);
                 io.to(socket.id).emit("room-role", "host", roomState[path].hostId);
                 emitRoomUsers(io, path);
+                
+                // Sync settings to the host
+                io.to(socket.id).emit("room-settings-sync", {
+                    isLocked: roomState[path].isLocked || false,
+                    whiteboardLocked: roomState[path].whiteboardLocked || false,
+                    chatAnnouncementsOnly: roomState[path].chatAnnouncementsOnly || false,
+                    waitingRoomEnabled: roomState[path].waitingRoomEnabled || false
+                });
             } else if (roomState[path].waitingRoomEnabled) {
                 pendingGuests[path].push(guestRecord);
                 io.to(socket.id).emit("waiting-room", path);
@@ -84,25 +107,30 @@ export const connectToSocket = (server) => {
                 connections[path].push(socket.id);
                 io.to(socket.id).emit("room-role", "guest", roomState[path].hostId);
                 emitRoomUsers(io, path);
+                
+                // Sync settings to guest
+                io.to(socket.id).emit("room-settings-sync", {
+                    isLocked: roomState[path].isLocked || false,
+                    whiteboardLocked: roomState[path].whiteboardLocked || false,
+                    chatAnnouncementsOnly: roomState[path].chatAnnouncementsOnly || false,
+                    waitingRoomEnabled: roomState[path].waitingRoomEnabled || false
+                });
+
+                if (roomState[path].whiteboardHistory) {
+                    io.to(socket.id).emit("whiteboard-history", {
+                        history: roomState[path].whiteboardHistory,
+                        page: roomState[path].whiteboardPage,
+                        shared: roomState[path].whiteboardShared || false
+                    });
+                }
+
+                // Sync current raised hands to new joiner
+                if (roomState[path].raisedHands && Object.keys(roomState[path].raisedHands).length > 0) {
+                    io.to(socket.id).emit("raised-hands-sync", roomState[path].raisedHands);
+                }
             }
 
             socket.join(path);
-
-            const recentMessages = await ChatMessage.find({ meetingCode: path })
-                .sort({ createdAt: -1 })
-                .limit(50)
-                .lean();
-
-            recentMessages.reverse().forEach((chat) => {
-                io.to(socket.id).emit("chat-message", chat.data, chat.sender, chat.socketIdSender);
-            });
-
-            if (messages[path] !== undefined) {
-                for (let a = 0; a < messages[path].length; ++a) {
-                    io.to(socket.id).emit("chat-message", messages[path][a]['data'],
-                        messages[path][a]['sender'], messages[path][a]['socket-id-sender'])
-                }
-            }
 
         })
 
@@ -118,6 +146,28 @@ export const connectToSocket = (server) => {
             connections[roomPath].push(guest.socketId);
             io.to(guest.socketId).emit("room-role", "guest", roomState[roomPath].hostId);
             io.to(guest.socketId).emit("waiting-approved", roomPath);
+            
+            // Sync settings to newly approved guest
+            io.to(guest.socketId).emit("room-settings-sync", {
+                isLocked: roomState[roomPath].isLocked || false,
+                whiteboardLocked: roomState[roomPath].whiteboardLocked || false,
+                chatAnnouncementsOnly: roomState[roomPath].chatAnnouncementsOnly || false,
+                waitingRoomEnabled: roomState[roomPath].waitingRoomEnabled || false
+            });
+
+            if (roomState[roomPath].whiteboardHistory) {
+                io.to(guest.socketId).emit("whiteboard-history", {
+                    history: roomState[roomPath].whiteboardHistory,
+                    page: roomState[roomPath].whiteboardPage,
+                    shared: roomState[roomPath].whiteboardShared || false
+                });
+            }
+
+            // Sync raised hands
+            if (roomState[roomPath].raisedHands && Object.keys(roomState[roomPath].raisedHands).length > 0) {
+                io.to(guest.socketId).emit("raised-hands-sync", roomState[roomPath].raisedHands);
+            }
+
             emitRoomUsers(io, roomPath);
         });
 
@@ -152,11 +202,87 @@ export const connectToSocket = (server) => {
                     }
                     io.to(guest.socketId).emit("room-role", "guest", roomState[roomPath].hostId);
                     io.to(guest.socketId).emit("waiting-approved", roomPath);
+                    if (roomState[roomPath].whiteboardHistory) {
+                        io.to(guest.socketId).emit("whiteboard-history", {
+                            history: roomState[roomPath].whiteboardHistory,
+                            page: roomState[roomPath].whiteboardPage,
+                            shared: roomState[roomPath].whiteboardShared || false
+                        });
+                    }
                 });
 
                 emitRoomUsers(io, roomPath);
             }
         });
+
+        // ===== RAISE HAND EVENTS =====
+        socket.on("raise-hand", () => {
+            const path = socket.data.roomPath;
+            if (!path || !roomState[path]) return;
+            if (!roomState[path].raisedHands) roomState[path].raisedHands = {};
+            roomState[path].raisedHands[socket.id] = socket.data.displayName;
+            io.to(path).emit("hand-raised", { socketId: socket.id, name: socket.data.displayName });
+        });
+
+        socket.on("lower-hand", () => {
+            const path = socket.data.roomPath;
+            if (!path || !roomState[path]) return;
+            if (roomState[path].raisedHands) {
+                delete roomState[path].raisedHands[socket.id];
+            }
+            io.to(path).emit("hand-lowered", { socketId: socket.id });
+        });
+
+        socket.on("lower-hand-for", ({ roomPath, socketId }) => {
+            if (!roomState[roomPath] || roomState[roomPath].hostId !== socket.id) return;
+            if (roomState[roomPath].raisedHands) {
+                delete roomState[roomPath].raisedHands[socketId];
+            }
+            io.to(roomPath).emit("hand-lowered", { socketId });
+        });
+
+        // ===== BREAKOUT ROOMS EVENTS =====
+        socket.on("create-breakout-rooms", ({ roomPath, rooms }) => {
+            if (!roomState[roomPath] || roomState[roomPath].hostId !== socket.id) return;
+
+            roomState[roomPath].breakoutRooms = {};
+            roomState[roomPath].breakoutActive = true;
+
+            rooms.forEach((room) => {
+                roomState[roomPath].breakoutRooms[room.id] = {
+                    name: room.name,
+                    members: room.members
+                };
+                room.members.forEach((memberId) => {
+                    io.to(memberId).emit("breakout-assigned", {
+                        roomId: room.id,
+                        roomName: room.name,
+                        members: room.members
+                    });
+                });
+            });
+
+            io.to(roomPath).emit("breakout-rooms-started", { rooms: roomState[roomPath].breakoutRooms });
+        });
+
+        socket.on("end-breakout-rooms", ({ roomPath }) => {
+            if (!roomState[roomPath] || roomState[roomPath].hostId !== socket.id) return;
+            roomState[roomPath].breakoutActive = false;
+            roomState[roomPath].breakoutRooms = {};
+            io.to(roomPath).emit("breakout-rooms-ended");
+        });
+
+        socket.on("breakout-message", ({ roomId, data, sender }) => {
+            const path = socket.data.roomPath;
+            if (!path || !roomState[path]) return;
+            const room = roomState[path]?.breakoutRooms?.[roomId];
+            if (!room) return;
+            room.members.forEach((memberId) => {
+                io.to(memberId).emit("breakout-message", { roomId, data, sender, socketId: socket.id });
+            });
+        });
+
+        // ===== EXISTING EVENTS =====
 
         socket.on("mute-participant", ({ roomPath, socketId }) => {
             if (!roomState[roomPath] || roomState[roomPath].hostId !== socket.id) return;
@@ -165,24 +291,26 @@ export const connectToSocket = (server) => {
 
         socket.on("kick-participant", ({ roomPath, socketId }) => {
             if (!roomState[roomPath] || roomState[roomPath].hostId !== socket.id) return;
+            
+            const queue = connections[roomPath] || [];
+            const index = queue.indexOf(socketId);
+            if (index !== -1) {
+                queue.splice(index, 1);
+            }
 
-            (connections[roomPath] || []).forEach((participantId) => {
-                io.to(participantId).emit("participant-kicked", socketId);
-            });
+            if (pendingGuests[roomPath]) {
+                pendingGuests[roomPath] = pendingGuests[roomPath].filter(g => g.socketId !== socketId);
+            }
 
             io.to(socketId).emit("participant-kicked", socketId);
 
-            const index = (connections[roomPath] || []).indexOf(socketId);
-            if (index !== -1) {
-                connections[roomPath].splice(index, 1);
-            }
+            queue.forEach((id) => {
+                io.to(id).emit("user-left", socketId);
+            });
 
-            if (connections[roomPath] && connections[roomPath].length === 0) {
-                delete connections[roomPath];
-                delete roomState[roomPath];
-                delete pendingGuests[roomPath];
-            } else {
-                promoteHost(io, roomPath);
+            const kickedSocket = io.sockets.sockets.get(socketId);
+            if (kickedSocket) {
+                kickedSocket.leave(roomPath);
             }
         });
 
@@ -224,38 +352,121 @@ export const connectToSocket = (server) => {
 
         })
 
+        socket.on("send-emoji", ({ emoji }) => {
+            const path = socket.data.roomPath;
+            if (!path || !connections[path]) return;
+            connections[path].forEach((participantId) => {
+                io.to(participantId).emit("receive-emoji", { emoji, socketId: socket.id });
+            });
+        });
+
+        socket.on("whiteboard-draw", ({ page, drawData }) => {
+            const path = socket.data.roomPath;
+            if (!path || !roomState[path]) return;
+            if (!roomState[path].whiteboardHistory) {
+                roomState[path].whiteboardHistory = { 1: [], 2: [], 3: [], 4: [], 5: [] };
+            }
+            if (!roomState[path].whiteboardHistory[page]) {
+                roomState[path].whiteboardHistory[page] = [];
+            }
+            roomState[path].whiteboardHistory[page].push(drawData);
+            socket.to(path).emit("whiteboard-draw", { page, drawData });
+        });
+
+        socket.on("whiteboard-clear", ({ page }) => {
+            const path = socket.data.roomPath;
+            if (!path || !roomState[path]) return;
+            if (roomState[path].whiteboardHistory && roomState[path].whiteboardHistory[page]) {
+                roomState[path].whiteboardHistory[page] = [];
+            }
+            socket.to(path).emit("whiteboard-clear", { page });
+        });
+
+        socket.on("whiteboard-change-page", (page) => {
+            const path = socket.data.roomPath;
+            if (!path || !roomState[path]) return;
+            roomState[path].whiteboardPage = page;
+            socket.to(path).emit("whiteboard-change-page", page);
+        });
+
+        socket.on("whiteboard-toggle-share", ({ shared }) => {
+            const path = socket.data.roomPath;
+            if (!path || !roomState[path]) return;
+            roomState[path].whiteboardShared = shared;
+            socket.to(path).emit("whiteboard-toggle-share", { shared, presenterName: socket.data.displayName });
+        });
+
+        socket.on("toggle-lock-room", ({ roomPath, enabled }) => {
+            if (!roomState[roomPath] || roomState[roomPath].hostId !== socket.id) return;
+            roomState[roomPath].isLocked = Boolean(enabled);
+            io.to(roomPath).emit("lock-state-changed", roomState[roomPath].isLocked);
+        });
+
+        socket.on("toggle-whiteboard-lock", ({ roomPath, enabled }) => {
+            if (!roomState[roomPath] || roomState[roomPath].hostId !== socket.id) return;
+            roomState[roomPath].whiteboardLocked = Boolean(enabled);
+            io.to(roomPath).emit("whiteboard-lock-state", roomState[roomPath].whiteboardLocked);
+        });
+
+        socket.on("toggle-chat-announcements", ({ roomPath, enabled }) => {
+            if (!roomState[roomPath] || roomState[roomPath].hostId !== socket.id) return;
+            roomState[roomPath].chatAnnouncementsOnly = Boolean(enabled);
+            io.to(roomPath).emit("chat-announcements-state", roomState[roomPath].chatAnnouncementsOnly);
+        });
+
+        socket.on("disable-video-participant", ({ roomPath, socketId }) => {
+            if (!roomState[roomPath] || roomState[roomPath].hostId !== socket.id) return;
+            io.to(socketId).emit("disable-video-yourself");
+        });
+
         socket.on("disconnect", () => {
-            var key
+            const path = socket.data.roomPath;
 
-            for (const [k, v] of JSON.parse(JSON.stringify(Object.entries(connections)))) {
-
-                for (let a = 0; a < v.length; ++a) {
-                    if (v[a] === socket.id) {
-                        key = k
-
-                        for (let a = 0; a < connections[key].length; ++a) {
-                            io.to(connections[key][a]).emit('user-left', socket.id)
-                        }
-
-                        var index = connections[key].indexOf(socket.id)
-
-                        connections[key].splice(index, 1)
-
-
-                        if (connections[key].length === 0) {
-                            delete connections[key]
-                            delete roomState[key]
-                            delete pendingGuests[key]
-                        } else if (roomState[key]?.hostId === socket.id) {
-                            promoteHost(io, key);
-                        }
+            // Auto-lower hand on disconnect
+            if (path && roomState[path]?.raisedHands) {
+                if (roomState[path].raisedHands[socket.id]) {
+                    delete roomState[path].raisedHands[socket.id];
+                    if (connections[path]) {
+                        connections[path].forEach((participantId) => {
+                            io.to(participantId).emit("hand-lowered", { socketId: socket.id });
+                        });
                     }
                 }
-
             }
 
+            // Clean up active connections
+            for (const [k, v] of Object.entries(connections)) {
+                const index = v.indexOf(socket.id);
+                if (index !== -1) {
+                    v.splice(index, 1);
 
-        })
+                    // Notify remaining participants
+                    v.forEach((participantId) => {
+                        io.to(participantId).emit('user-left', socket.id);
+                    });
+
+                    if (v.length === 0) {
+                        delete connections[k];
+                        delete roomState[k];
+                        delete pendingGuests[k];
+                    } else if (roomState[k]?.hostId === socket.id) {
+                        promoteHost(io, k);
+                    }
+                }
+            }
+
+            // Clean up pending waiting room guests
+            for (const [roomPath, queue] of Object.entries(pendingGuests)) {
+                const index = queue.findIndex((guest) => guest.socketId === socket.id);
+                if (index !== -1) {
+                    queue.splice(index, 1);
+                    const hostId = roomState[roomPath]?.hostId;
+                    if (hostId) {
+                        io.to(hostId).emit('user-left', socket.id);
+                    }
+                }
+            }
+        });
 
 
     })

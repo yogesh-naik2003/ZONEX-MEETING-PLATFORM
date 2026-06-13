@@ -1,9 +1,9 @@
 import httpStatus from "http-status";
 import { User } from "../models/user.model.js";
-import bcrypt, { hash } from "bcrypt"
-
-import crypto from "crypto"
+import bcrypt from "bcrypt";
+import jwt from "jsonwebtoken";
 import { Meeting } from "../models/meeting.model.js";
+import { ChatMessage } from "../models/chat.model.js";
 const login = async (req, res) => {
 
     const { username, password } = req.body;
@@ -22,10 +22,7 @@ const login = async (req, res) => {
         let isPasswordCorrect = await bcrypt.compare(password, user.password)
 
         if (isPasswordCorrect) {
-            let token = crypto.randomBytes(20).toString("hex");
-
-            user.token = token;
-            await user.save();
+            let token = jwt.sign({ id: user._id }, process.env.JWT_SECRET || "fallbacksecret", { expiresIn: "1d" });
             
             return res.cookie("token", token, {
                 httpOnly: true, // Prevents JavaScript from reading the cookie
@@ -186,4 +183,57 @@ const logout = async (req, res) => {
     }
 }
 
-export { login, register, getUserHistory, addToHistory, getProfile, changePassword, changeUsername, logout }
+const getMeetingChat = async (req, res) => {
+    const { meetingCode } = req.params;
+    try {
+        const messages = await ChatMessage.find({ meetingCode })
+            .sort({ createdAt: -1 })
+            .limit(50)
+            .lean();
+        
+        return res.status(httpStatus.OK).json(messages.reverse());
+    } catch (e) {
+        return res.status(500).json({ message: `Something went wrong ${e}` });
+    }
+}
+
+const deleteFromHistory = async (req, res) => {
+    const { id } = req.params;
+
+    try {
+        const deletedMeeting = await Meeting.findOneAndDelete({ _id: id, user_id: req.user.username });
+        
+        if (!deletedMeeting) {
+            return res.status(httpStatus.NOT_FOUND).json({ message: "Meeting history not found" });
+        }
+
+        return res.status(httpStatus.OK).json({ message: "Meeting history deleted successfully" });
+    } catch (e) {
+        return res.status(500).json({ message: `Something went wrong ${e}` });
+    }
+}
+
+const uploadFile = async (req, res) => {
+    try {
+        if (!req.file) {
+            return res.status(httpStatus.BAD_REQUEST).json({ message: "No file uploaded." });
+        }
+
+        const protocol = req.protocol;
+        const host = req.get("host");
+        const fileUrl = `${protocol}://${host}/uploads/${req.file.filename}`;
+
+        return res.status(httpStatus.OK).json({
+            message: "File uploaded successfully.",
+            url: fileUrl,
+            filename: req.file.originalname,
+            mimetype: req.file.mimetype,
+            size: req.file.size
+        });
+    } catch (e) {
+        return res.status(500).json({ message: `Something went wrong ${e}` });
+    }
+}
+
+export { login, register, getUserHistory, addToHistory, getProfile, changePassword, changeUsername, logout, getMeetingChat, deleteFromHistory, uploadFile }
+

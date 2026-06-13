@@ -186,7 +186,7 @@ export default function Authentication() {
                                 margin="normal"
                                 required
                                 fullWidth
-                                id="username"
+                                id="name"
                                 label="Full Name"
                                 name="name"
                                 autoFocus
@@ -200,7 +200,7 @@ export default function Authentication() {
                                 id="username"
                                 label="Username"
                                 name="username"
-                                autoFocus
+                                autoFocus={formState === 0}
                                 {...register("username")}
 
                             />

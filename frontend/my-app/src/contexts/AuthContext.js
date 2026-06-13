@@ -154,10 +154,17 @@ export const AuthProvider = ({ children }) => {
             throw e;
         }
     }
-
+    const deleteFromUserHistory = async (id) => {
+        try {
+            let request = await client.delete(`/delete_from_activity/${id}`);
+            return request.data;
+        } catch (err) {
+            throw err;
+        }
+    }
 
     const data = {
-        userData, setUserData, addToUserHistory, getHistoryOfUser, getUserProfile, changePassword, changeUsername, handleRegister, handleLogin, handleLogout
+        userData, setUserData, addToUserHistory, getHistoryOfUser, deleteFromUserHistory, getUserProfile, changePassword, changeUsername, handleRegister, handleLogin, handleLogout
     }
 
     return (

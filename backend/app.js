@@ -27,7 +27,7 @@ app.set("port", (process.env.PORT || 8000))
 
 app.use(helmet());
 app.use(cors({ 
-    origin: process.env.NODE_ENV === "production" ? "https://yourfrontend.com" : "http://localhost:3000", 
+    origin: process.env.NODE_ENV === "production" ? (process.env.FRONTEND_URL || "https://zonex-meeting-platform-1.onrender.com") : "http://localhost:3000", 
     credentials: true 
 }));
 app.use(express.json({ limit: "40kb" }));

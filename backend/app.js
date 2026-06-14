@@ -25,9 +25,7 @@ connectToSocket(server);
 
 app.set("port", (process.env.PORT || 8000))
 
-app.use(helmet({
-    crossOriginResourcePolicy: { policy: "cross-origin" } // Allow serving uploaded files cross-origin
-}));
+app.use(helmet());
 app.use(cors({ 
     origin: process.env.NODE_ENV === "production" ? "https://yourfrontend.com" : "http://localhost:3000", 
     credentials: true 
@@ -37,7 +35,7 @@ app.use(express.urlencoded({ limit: "40kb", extended: true }));
 app.use(cookieParser());
 
 // Serve uploaded files as static assets
-app.use("/uploads", express.static("uploads"));
+app.use("/uploads", helmet.crossOriginResourcePolicy({ policy: "cross-origin" }), express.static("uploads"));
 
 app.use("/api/v1/users", userRoutes);
 

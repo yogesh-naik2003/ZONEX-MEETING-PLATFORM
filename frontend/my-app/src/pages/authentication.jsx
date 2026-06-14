@@ -81,7 +81,6 @@ export default function Authentication() {
             }
             if (formState === 1) {
                 let result = await handleRegister(data.name, data.username, data.password);
-                console.log(result);
                 setMessage(result);
                 setOpen(true);
                 setError("")
@@ -90,7 +89,7 @@ export default function Authentication() {
             }
         } catch (err) {
 
-            console.log(err);
+            console.error("Authentication error occurred");
             let message = (err.response?.data?.message || "An error occurred");
             setError(message);
         } finally {

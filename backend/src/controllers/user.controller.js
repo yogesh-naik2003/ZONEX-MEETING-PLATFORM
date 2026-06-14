@@ -27,6 +27,7 @@ const login = async (req, res) => {
             return res.cookie("token", token, {
                 httpOnly: true, // Prevents JavaScript from reading the cookie
                 secure: process.env.NODE_ENV === "production", // Only send over HTTPS in production
+                sameSite: process.env.NODE_ENV === "production" ? "none" : "lax",
                 maxAge: 24 * 60 * 60 * 1000
             }).status(httpStatus.OK).json({ message: "Logged in successfully", token: token });
         } else {
@@ -176,7 +177,11 @@ const changeUsername = async (req, res) => {
 
 const logout = async (req, res) => {
     try {
-        res.clearCookie("token");
+        res.clearCookie("token", {
+            httpOnly: true,
+            secure: process.env.NODE_ENV === "production",
+            sameSite: process.env.NODE_ENV === "production" ? "none" : "lax"
+        });
         res.status(httpStatus.OK).json({ message: "Logged out" });
     } catch (e) {
         res.status(500).json({ message: `Something went wrong ${e}` });

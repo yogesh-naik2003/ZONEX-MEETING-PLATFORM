@@ -668,7 +668,7 @@ export default function VideoMeetComponent() {
     }, []);
 
     const connectToSocketServer = useCallback((code) => {
-        socketRef.current = io.connect(serverUrl, { secure: false });
+        socketRef.current = io.connect(serverUrl);
         setConnectionStatus("Connecting");
 
         socketRef.current.on('signal', handleSignal);

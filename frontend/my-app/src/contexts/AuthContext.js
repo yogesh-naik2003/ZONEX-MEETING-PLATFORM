@@ -38,7 +38,7 @@ export const AuthProvider = ({ children }) => {
                     try {
                         await client.post("/logout");
                     } catch (logoutError) {
-                        console.log(logoutError);
+                        console.error("An error occurred during logout.");
                     } finally {
                         router("/auth");
                     }
@@ -92,7 +92,7 @@ export const AuthProvider = ({ children }) => {
         try {
             await client.post("/logout");
         } catch (err) {
-            console.log(err);
+            console.error("An error occurred during logout.");
         } finally {
             // Clear the dummy flag when logging out
             localStorage.removeItem("token");

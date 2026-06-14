@@ -11,8 +11,17 @@ let pendingGuests = {}
 const emitRoomUsers = (io, path) => {
     if (!connections[path]) return;
 
+    const clientsData = connections[path].map(id => {
+        const socketInstance = io.sockets.sockets.get(id);
+        return {
+            socketId: id,
+            name: socketInstance ? socketInstance.data.displayName : "Guest",
+            role: socketInstance ? socketInstance.data.role : "guest"
+        };
+    });
+
     for (let a = 0; a < connections[path].length; a++) {
-        io.to(connections[path][a]).emit("user-joined", connections[path][a], connections[path])
+        io.to(connections[path][a]).emit("user-joined", connections[path][a], connections[path], clientsData);
     }
 }
 

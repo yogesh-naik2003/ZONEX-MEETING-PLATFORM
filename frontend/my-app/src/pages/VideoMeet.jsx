@@ -15,7 +15,23 @@ const meetingCodeRegex = /^[A-Za-z0-9_-]{3,64}$/;
 
 const peerConfigConnections = {
     iceServers: [
-        { urls: "stun:stun.l.google.com:19302" }
+        { urls: "stun:stun.l.google.com:19302" },
+        { urls: "stun:openrelay.metered.ca:80" },
+        {
+            urls: "turn:openrelay.metered.ca:80",
+            username: "openrelayproject",
+            credential: "openrelayproject"
+        },
+        {
+            urls: "turn:openrelay.metered.ca:443",
+            username: "openrelayproject",
+            credential: "openrelayproject"
+        },
+        {
+            urls: "turn:openrelay.metered.ca:443?transport=tcp",
+            username: "openrelayproject",
+            credential: "openrelayproject"
+        }
     ]
 };
 
@@ -401,10 +417,10 @@ export default function VideoMeetComponent() {
     const addOrUpdateRemoteStream = useCallback((socketId, stream) => {
         setVideos((currentVideos) => {
             const existingVideo = currentVideos.find((item) => item.socketId === socketId);
-            const participantName = `Guest ${socketId.slice(0, 4)}`;
+            const participantName = existingVideo?.participantName || `Guest ${socketId.slice(0, 4)}`;
 
             const updatedVideos = existingVideo
-                ? currentVideos.map((item) => item.socketId === socketId ? { ...item, stream } : item)
+                ? currentVideos.map((item) => item.socketId === socketId ? { ...item, stream, participantName: item.participantName || participantName } : item)
                 : [...currentVideos, { socketId, stream, participantName }];
 
             videoRef.current = updatedVideos;
@@ -872,7 +888,24 @@ export default function VideoMeetComponent() {
             setPendingGuests((currentGuests) => currentGuests.filter((item) => item.socketId !== id));
         });
 
-        socketRef.current.on('user-joined', async (id, clients) => {
+        socketRef.current.on('user-joined', async (id, clients, clientsData) => {
+            if (clientsData) {
+                setVideos((currentVideos) => {
+                    let updated = [...currentVideos];
+                    clientsData.forEach(client => {
+                        if (client.socketId === socketIdRef.current) return;
+                        const idx = updated.findIndex(v => v.socketId === client.socketId);
+                        if (idx !== -1) {
+                            updated[idx] = { ...updated[idx], participantName: client.name, role: client.role };
+                        } else {
+                            updated.push({ socketId: client.socketId, stream: null, participantName: client.name, role: client.role });
+                        }
+                    });
+                    videoRef.current = updated;
+                    return updated;
+                });
+            }
+
             clients.forEach((socketListId) => {
                 createPeerConnection(socketListId);
             });

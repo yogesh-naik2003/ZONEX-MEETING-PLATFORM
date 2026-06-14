@@ -18,12 +18,14 @@ import EmojiEmotionsIcon from '@mui/icons-material/EmojiEmotions';
 import SettingsIcon from '@mui/icons-material/Settings';
 import PanToolIcon from '@mui/icons-material/PanTool';
 import MeetingRoomIcon from '@mui/icons-material/MeetingRoom';
+import PollIcon from '@mui/icons-material/Poll';
 
 import ChatDrawer from './ChatDrawer';
 import ParticipantsDrawer from './ParticipantsDrawer';
 import VideoTile from './VideoTile';
 import Whiteboard from './Whiteboard';
 import BreakoutRoomsDrawer from './BreakoutRoomsDrawer';
+import PollsDrawer from './PollsDrawer';
 
 export default function MeetingView({
     meetingCode,
@@ -105,7 +107,18 @@ export default function MeetingView({
     createBreakoutRooms,
     endBreakoutRooms,
     // WebRTC Stats
-    peerStats = {}
+    peerStats = {},
+    // Polls
+    polls = {},
+    showPolls = false,
+    setShowPolls,
+    newPollQuestion,
+    setNewPollQuestion,
+    newPollOptions,
+    setNewPollOptions,
+    handleCreatePoll,
+    handleVotePoll,
+    handleEndPoll
 }) {
     const [emojiAnchorEl, setEmojiAnchorEl] = React.useState(null);
     const [hostSettingsAnchorEl, setHostSettingsAnchorEl] = React.useState(null);
@@ -277,6 +290,21 @@ export default function MeetingView({
                     />
                 )}
 
+                {showPolls && (
+                    <PollsDrawer 
+                        isHost={isHost}
+                        polls={polls}
+                        setShowPolls={setShowPolls}
+                        newPollQuestion={newPollQuestion}
+                        setNewPollQuestion={setNewPollQuestion}
+                        newPollOptions={newPollOptions}
+                        setNewPollOptions={setNewPollOptions}
+                        handleCreatePoll={handleCreatePoll}
+                        handleVotePoll={handleVotePoll}
+                        handleEndPoll={handleEndPoll}
+                    />
+                )}
+
                 {/* Secondary Participants List */}
                 <Box sx={{ flex: 1, minWidth: { xs: '100%', xl: 320 }, maxWidth: { xs: '100%', xl: 420 }, display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', sm: 'repeat(3, minmax(0, 1fr))', xl: '1fr' }, gap: 1.5, alignContent: 'start', overflowY: 'auto', maxHeight: '100%' }}>
                     {secondaryParticipants.map((participant) => (
@@ -350,6 +378,12 @@ export default function MeetingView({
                         </IconButton>
                     </Tooltip>
                 )}
+                {/* Polls Button */}
+                <Tooltip title="Polls" placement="top">
+                    <IconButton onClick={() => setShowPolls(!showPolls)} sx={{ bgcolor: showPolls ? '#D97500' : 'rgba(255,255,255,0.1)', color: 'white', '&:hover': { bgcolor: showPolls ? '#b86400' : 'rgba(255,255,255,0.2)' }, width: 50, height: 50 }}>
+                        <PollIcon />
+                    </IconButton>
+                </Tooltip>
                 {/* Recording Action Button */}
                 <IconButton onClick={handleRecording} sx={{ bgcolor: isRecording ? '#ea4335' : 'rgba(255,255,255,0.1)', color: 'white', '&:hover': { bgcolor: isRecording ? '#d93025' : 'rgba(255,255,255,0.2)' }, width: 50, height: 50 }}>
                     {isRecording ? <StopIcon sx={{ animation: 'blink 1.5s infinite' }} /> : <FiberManualRecordIcon />}

@@ -62,11 +62,10 @@ export const connectToSocket = (server) => {
                     whiteboardPage: 1,
                     whiteboardShared: false,
                     isLocked: false,
-                    whiteboardLocked: false,
-                    chatAnnouncementsOnly: false,
                     raisedHands: {},
                     breakoutRooms: {},
-                    breakoutActive: false
+                    breakoutActive: false,
+                    polls: {}
                 }
             }
 
@@ -128,6 +127,11 @@ export const connectToSocket = (server) => {
                 if (roomState[path].raisedHands && Object.keys(roomState[path].raisedHands).length > 0) {
                     io.to(socket.id).emit("raised-hands-sync", roomState[path].raisedHands);
                 }
+
+                // Sync polls
+                if (roomState[path].polls && Object.keys(roomState[path].polls).length > 0) {
+                    io.to(socket.id).emit("polls-sync", roomState[path].polls);
+                }
             }
 
             socket.join(path);
@@ -166,6 +170,11 @@ export const connectToSocket = (server) => {
             // Sync raised hands
             if (roomState[roomPath].raisedHands && Object.keys(roomState[roomPath].raisedHands).length > 0) {
                 io.to(guest.socketId).emit("raised-hands-sync", roomState[roomPath].raisedHands);
+            }
+
+            // Sync polls
+            if (roomState[roomPath].polls && Object.keys(roomState[roomPath].polls).length > 0) {
+                io.to(guest.socketId).emit("polls-sync", roomState[roomPath].polls);
             }
 
             emitRoomUsers(io, roomPath);
@@ -208,6 +217,9 @@ export const connectToSocket = (server) => {
                             page: roomState[roomPath].whiteboardPage,
                             shared: roomState[roomPath].whiteboardShared || false
                         });
+                    }
+                    if (roomState[roomPath].polls && Object.keys(roomState[roomPath].polls).length > 0) {
+                        io.to(guest.socketId).emit("polls-sync", roomState[roomPath].polls);
                     }
                 });
 
@@ -412,6 +424,40 @@ export const connectToSocket = (server) => {
             if (!roomState[roomPath] || roomState[roomPath].hostId !== socket.id) return;
             roomState[roomPath].chatAnnouncementsOnly = Boolean(enabled);
             io.to(roomPath).emit("chat-announcements-state", roomState[roomPath].chatAnnouncementsOnly);
+        });
+
+        // ===== POLLS EVENTS =====
+        socket.on("create-poll", ({ roomPath, poll }) => {
+            if (!roomState[roomPath] || roomState[roomPath].hostId !== socket.id) return;
+            const pollId = Date.now().toString();
+            const newPoll = { id: pollId, question: poll.question, options: poll.options, votes: {}, active: true };
+            if (!roomState[roomPath].polls) roomState[roomPath].polls = {};
+            roomState[roomPath].polls[pollId] = newPoll;
+            io.to(roomPath).emit("new-poll", newPoll);
+        });
+
+        socket.on("vote-poll", ({ roomPath, pollId, optionIndex }) => {
+            if (!roomState[roomPath] || !roomState[roomPath].polls || !roomState[roomPath].polls[pollId]) return;
+            if (!roomState[roomPath].polls[pollId].active) return;
+            
+            roomState[roomPath].polls[pollId].votes[socket.id] = optionIndex;
+            
+            const votes = roomState[roomPath].polls[pollId].votes;
+            const voteCounts = {};
+            roomState[roomPath].polls[pollId].options.forEach((_, idx) => voteCounts[idx] = 0);
+            Object.values(votes).forEach(optIdx => {
+                if (voteCounts[optIdx] !== undefined) voteCounts[optIdx]++;
+            });
+            
+            io.to(roomPath).emit("poll-results", { pollId, voteCounts, totalVotes: Object.keys(votes).length });
+        });
+
+        socket.on("end-poll", ({ roomPath, pollId }) => {
+            if (!roomState[roomPath] || roomState[roomPath].hostId !== socket.id) return;
+            if (roomState[roomPath].polls && roomState[roomPath].polls[pollId]) {
+                roomState[roomPath].polls[pollId].active = false;
+            }
+            io.to(roomPath).emit("poll-ended", { pollId });
         });
 
         socket.on("disable-video-participant", ({ roomPath, socketId }) => {

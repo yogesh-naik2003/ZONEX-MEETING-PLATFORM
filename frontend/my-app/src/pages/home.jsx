@@ -3,7 +3,7 @@ import { useForm } from 'react-hook-form';
 import withAuth from '../utils/withAuth'
 import { useNavigate } from 'react-router-dom'
 import "../App.css";
-import { Avatar, Button, IconButton, Popover, Snackbar, TextField } from '@mui/material';
+import { Avatar, Button, IconButton, Popover, Snackbar, TextField, Dialog, DialogTitle, DialogContent, DialogActions } from '@mui/material';
 import RestoreIcon from '@mui/icons-material/Restore';
 import { AuthContext } from '../contexts/AuthContext';
 import Box from '@mui/material/Box';
@@ -13,6 +13,8 @@ import KeyboardIcon from '@mui/icons-material/Keyboard';
 import PhotoCameraIcon from '@mui/icons-material/PhotoCamera';
 import LockResetIcon from '@mui/icons-material/LockReset';
 import PersonIcon from '@mui/icons-material/Person';
+import CalendarTodayIcon from '@mui/icons-material/CalendarToday';
+import EventIcon from '@mui/icons-material/Event';
 
 function HomeComponent() {
 
@@ -26,6 +28,12 @@ function HomeComponent() {
     const [isProfileUpdating, setIsProfileUpdating] = useState(false);
     const [snackbarOpen, setSnackbarOpen] = useState(false);
     const [profileAnchorEl, setProfileAnchorEl] = useState(null);
+    const [scheduledMeetings, setScheduledMeetings] = useState([]);
+    const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
+
+    const { register: registerSchedule, handleSubmit: handleSubmitSchedule, reset: resetSchedule } = useForm({
+        defaultValues: { title: "", description: "", date: "", time: "" }
+    });
 
     const { register: registerUsername, handleSubmit: handleSubmitUsername, reset: resetUsername } = useForm({
         defaultValues: {
@@ -43,7 +51,7 @@ function HomeComponent() {
     });
 
 
-    const {addToUserHistory, changePassword, changeUsername, getUserProfile, handleLogout} = useContext(AuthContext);
+    const {addToUserHistory, changePassword, changeUsername, getUserProfile, handleLogout, scheduleMeeting, getScheduledMeetings} = useContext(AuthContext);
 
     useEffect(() => {
         const loadProfile = async () => {
@@ -69,7 +77,15 @@ function HomeComponent() {
         }
 
         loadProfile();
-    }, [getUserProfile]);
+
+        const loadScheduledMeetings = async () => {
+            try {
+                const meetings = await getScheduledMeetings();
+                setScheduledMeetings(meetings);
+            } catch (e) {}
+        }
+        loadScheduledMeetings();
+    }, [getUserProfile, getScheduledMeetings]);
 
     const getCleanMeetingCode = (value) => {
         if (!value) return "";
@@ -190,6 +206,33 @@ function HomeComponent() {
 
     const closeProfileMenu = () => {
         setProfileAnchorEl(null);
+    }
+
+    const handleScheduleSubmit = async (data) => {
+        try {
+            const code = Math.random().toString(36).substring(2, 8);
+            const datetime = new Date(`${data.date}T${data.time}`).toISOString();
+            await scheduleMeeting({ title: data.title, description: data.description, date: datetime, meetingCode: code });
+            setScheduleModalOpen(false);
+            resetSchedule();
+            setProfileMessage("Meeting scheduled successfully");
+            setSnackbarOpen(true);
+            const meetings = await getScheduledMeetings();
+            setScheduledMeetings(meetings);
+        } catch (error) {
+            setProfileError("Failed to schedule meeting");
+            setSnackbarOpen(true);
+        }
+    }
+
+    const generateGoogleCalendarLink = (meeting) => {
+        const title = encodeURIComponent(meeting.title);
+        const details = encodeURIComponent(meeting.description + `\n\nJoin URL: ${window.location.origin}/meet/${meeting.meetingCode}`);
+        const d = new Date(meeting.date);
+        const dEnd = new Date(d.getTime() + 60*60*1000);
+        const formatStr = (date) => date.toISOString().replace(/-|:|\.\d\d\d/g,"");
+        const dates = `${formatStr(d)}/${formatStr(dEnd)}`;
+        return `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${title}&details=${details}&dates=${dates}`;
     }
 
     return (
@@ -394,6 +437,16 @@ function HomeComponent() {
                         >
                             New Meeting
                         </Button>
+
+                        <Button 
+                            variant="outlined" 
+                            size="large"
+                            startIcon={<CalendarTodayIcon />}
+                            onClick={() => setScheduleModalOpen(true)}
+                            sx={{ borderColor: '#FF9839', color: '#FF9839', '&:hover': { borderColor: '#b86400', color: '#b86400' }, borderRadius: 2, textTransform: 'none', fontSize: '1.1rem', py: 1.5, px: 3 }}
+                        >
+                            Schedule
+                        </Button>
                         
                         <Box sx={{ display: 'flex', alignItems: 'center', bgcolor: 'rgba(255,255,255,0.03)', borderRadius: 2, px: 2, border: '1px solid rgba(255,255,255,0.1)', flex: 1 }}>
                             <KeyboardIcon sx={{ color: 'rgba(255,255,255,0.5)', mr: 1 }} />
@@ -424,6 +477,93 @@ function HomeComponent() {
                     <img src="/logo3.png" alt="Zonex Meeting Dashboard" style={{ maxWidth: '100%', height: 'auto', borderRadius: '20px', boxShadow: '0 10px 40px rgba(0,0,0,0.5)' }} />
                 </Box>
             </Box>
+
+            {/* Upcoming Meetings Section */}
+            {scheduledMeetings.length > 0 && (
+                <Box sx={{ px: { xs: 3, md: 8 }, pb: 8 }}>
+                    <Typography variant="h5" sx={{ fontWeight: 'bold', mb: 3 }}>Upcoming Meetings</Typography>
+                    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, maxWidth: 800 }}>
+                        {scheduledMeetings.map((meeting) => (
+                            <Box key={meeting._id} sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', bgcolor: 'rgba(255,255,255,0.05)', p: 3, borderRadius: 2 }}>
+                                <Box>
+                                    <Typography variant="h6" sx={{ color: '#FF9839', fontWeight: 'bold' }}>{meeting.title}</Typography>
+                                    <Typography variant="body2" sx={{ color: 'rgba(255,255,255,0.7)', mb: 1 }}>{new Date(meeting.date).toLocaleString()}</Typography>
+                                    <Typography variant="body2">{meeting.description}</Typography>
+                                </Box>
+                                <Box sx={{ display: 'flex', gap: 2 }}>
+                                    <Button 
+                                        variant="outlined" 
+                                        startIcon={<EventIcon />}
+                                        href={generateGoogleCalendarLink(meeting)}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        sx={{ borderColor: 'rgba(255,255,255,0.2)', color: 'white', textTransform: 'none' }}
+                                    >
+                                        Add to Calendar
+                                    </Button>
+                                    <Button 
+                                        variant="contained" 
+                                        onClick={async () => {
+                                            await addToUserHistory(meeting.meetingCode);
+                                            navigate(`/meet/${meeting.meetingCode}`, { state: { prefillUsername: profile.username } });
+                                        }}
+                                        sx={{ bgcolor: '#D97500', '&:hover': { bgcolor: '#b86400' }, textTransform: 'none' }}
+                                    >
+                                        Join
+                                    </Button>
+                                </Box>
+                            </Box>
+                        ))}
+                    </Box>
+                </Box>
+            )}
+
+            {/* Schedule Meeting Modal */}
+            <Dialog open={scheduleModalOpen} onClose={() => setScheduleModalOpen(false)} PaperProps={{ sx: { bgcolor: '#15151b', color: 'white', border: '1px solid rgba(255,255,255,0.1)', minWidth: 400 } }}>
+                <DialogTitle sx={{ fontWeight: 'bold', color: '#FF9839' }}>Schedule a Meeting</DialogTitle>
+                <DialogContent>
+                    <Box component="form" sx={{ display: 'flex', flexDirection: 'column', gap: 2, mt: 1 }}>
+                        <TextField 
+                            label="Meeting Title" 
+                            variant="outlined" 
+                            fullWidth 
+                            {...registerSchedule("title", { required: true })}
+                            sx={{ input: { color: 'white' }, '& .MuiOutlinedInput-root fieldset': { borderColor: 'rgba(255,255,255,0.18)' }, '& .MuiInputLabel-root': { color: 'rgba(255,255,255,0.7)' } }}
+                        />
+                        <Box sx={{ display: 'flex', gap: 2 }}>
+                            <TextField 
+                                label="Date" 
+                                type="date" 
+                                InputLabelProps={{ shrink: true }} 
+                                fullWidth 
+                                {...registerSchedule("date", { required: true })}
+                                sx={{ input: { color: 'white', colorScheme: 'dark' }, '& .MuiOutlinedInput-root fieldset': { borderColor: 'rgba(255,255,255,0.18)' }, '& .MuiInputLabel-root': { color: 'rgba(255,255,255,0.7)' } }}
+                            />
+                            <TextField 
+                                label="Time" 
+                                type="time" 
+                                InputLabelProps={{ shrink: true }} 
+                                fullWidth 
+                                {...registerSchedule("time", { required: true })}
+                                sx={{ input: { color: 'white', colorScheme: 'dark' }, '& .MuiOutlinedInput-root fieldset': { borderColor: 'rgba(255,255,255,0.18)' }, '& .MuiInputLabel-root': { color: 'rgba(255,255,255,0.7)' } }}
+                            />
+                        </Box>
+                        <TextField 
+                            label="Description (Optional)" 
+                            multiline 
+                            rows={3} 
+                            variant="outlined" 
+                            fullWidth 
+                            {...registerSchedule("description")}
+                            sx={{ '& .MuiInputBase-input': { color: 'white' }, '& .MuiOutlinedInput-root fieldset': { borderColor: 'rgba(255,255,255,0.18)' }, '& .MuiInputLabel-root': { color: 'rgba(255,255,255,0.7)' } }}
+                        />
+                    </Box>
+                </DialogContent>
+                <DialogActions sx={{ p: 3 }}>
+                    <Button onClick={() => setScheduleModalOpen(false)} sx={{ color: 'rgba(255,255,255,0.5)', textTransform: 'none' }}>Cancel</Button>
+                    <Button onClick={handleSubmitSchedule(handleScheduleSubmit)} variant="contained" sx={{ bgcolor: '#D97500', '&:hover': { bgcolor: '#b86400' }, textTransform: 'none' }}>Schedule</Button>
+                </DialogActions>
+            </Dialog>
 
             <Snackbar
                 open={snackbarOpen}

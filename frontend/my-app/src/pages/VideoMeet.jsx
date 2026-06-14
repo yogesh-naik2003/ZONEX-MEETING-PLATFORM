@@ -151,6 +151,12 @@ export default function VideoMeetComponent() {
     const [peerStats, setPeerStats] = useState({});
     const statsIntervalRef = useRef(null);
 
+    // Polls
+    const [polls, setPolls] = useState({});
+    const [showPolls, setShowPolls] = useState(false);
+    const [newPollQuestion, setNewPollQuestion] = useState("");
+    const [newPollOptions, setNewPollOptions] = useState(["", ""]);
+
 
 
     const changeWhiteboardPage = useCallback((newPage) => {
@@ -694,13 +700,48 @@ export default function VideoMeetComponent() {
         socketRef.current.on('whiteboard-history', ({ history, page, shared }) => {
             whiteboardHistoryRef.current = history || { 1: [], 2: [], 3: [], 4: [], 5: [] };
             setWhiteboardPage(page || 1);
-            if (shared) {
-                setShowWhiteboard(true);
-            }
+            setShowWhiteboard(shared || false);
             if (onWhiteboardHistoryCallbackRef.current) {
-                onWhiteboardHistoryCallbackRef.current(history || { 1: [], 2: [], 3: [], 4: [], 5: [] }, page || 1);
+                onWhiteboardHistoryCallbackRef.current(whiteboardHistoryRef.current[page || 1] || []);
             }
         });
+
+        // ===== POLLS =====
+        socketRef.current.on('new-poll', (poll) => {
+            setPolls((prev) => ({ ...prev, [poll.id]: poll }));
+            setShowPolls(true);
+            showNotice("A new poll was created!", "info");
+        });
+
+        socketRef.current.on('poll-results', ({ pollId, voteCounts, totalVotes }) => {
+            setPolls((prev) => {
+                if (!prev[pollId]) return prev;
+                return {
+                    ...prev,
+                    [pollId]: {
+                        ...prev[pollId],
+                        voteCounts,
+                        totalVotes
+                    }
+                };
+            });
+        });
+
+        socketRef.current.on('poll-ended', ({ pollId }) => {
+            setPolls((prev) => {
+                if (!prev[pollId]) return prev;
+                return {
+                    ...prev,
+                    [pollId]: { ...prev[pollId], active: false }
+                };
+            });
+            showNotice("A poll has ended.", "info");
+        });
+
+        socketRef.current.on('polls-sync', (syncedPolls) => {
+            setPolls(syncedPolls || {});
+        });
+
         socketRef.current.on('whiteboard-change-page', (page) => {
             setWhiteboardPage(page);
             if (onWhiteboardPageCallbackRef.current) {
@@ -1104,6 +1145,37 @@ export default function VideoMeetComponent() {
         socketRef.current.emit('end-breakout-rooms', { roomPath: getMeetingLink() });
     }, [getMeetingLink, isHost]);
 
+    // ===== POLLS =====
+    const handleCreatePoll = useCallback(() => {
+        if (!socketRef.current?.connected) return;
+        const validOptions = newPollOptions.filter(opt => opt.trim() !== "");
+        if (newPollQuestion.trim() === "" || validOptions.length < 2) {
+            showNotice("Please enter a question and at least 2 options.", "warning");
+            return;
+        }
+        socketRef.current.emit("create-poll", { roomPath: getMeetingLink(), poll: { question: newPollQuestion, options: validOptions } });
+        setNewPollQuestion("");
+        setNewPollOptions(["", ""]);
+    }, [newPollQuestion, newPollOptions, getMeetingLink, showNotice]);
+
+    const handleVotePoll = useCallback((pollId, optionIndex) => {
+        if (!socketRef.current?.connected) return;
+        socketRef.current.emit("vote-poll", { roomPath: getMeetingLink(), pollId, optionIndex });
+        setPolls((prev) => {
+            const p = prev[pollId];
+            if (!p) return prev;
+            return {
+                ...prev,
+                [pollId]: { ...p, myVote: optionIndex }
+            };
+        });
+    }, [getMeetingLink]);
+
+    const handleEndPoll = useCallback((pollId) => {
+        if (!socketRef.current?.connected) return;
+        socketRef.current.emit("end-poll", { roomPath: getMeetingLink(), pollId });
+    }, [getMeetingLink]);
+
     // ===== WEBRTC STATS =====
     const pollPeerStats = useCallback(async () => {
         const newStats = {};
@@ -1372,6 +1444,16 @@ export default function VideoMeetComponent() {
                     createBreakoutRooms={createBreakoutRooms}
                     endBreakoutRooms={endBreakoutRooms}
                     peerStats={peerStats}
+                    polls={polls}
+                    showPolls={showPolls}
+                    setShowPolls={setShowPolls}
+                    newPollQuestion={newPollQuestion}
+                    setNewPollQuestion={setNewPollQuestion}
+                    newPollOptions={newPollOptions}
+                    setNewPollOptions={setNewPollOptions}
+                    handleCreatePoll={handleCreatePoll}
+                    handleVotePoll={handleVotePoll}
+                    handleEndPoll={handleEndPoll}
                 />
 
             )}

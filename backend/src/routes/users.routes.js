@@ -1,7 +1,7 @@
 import { Router } from "express";
 import multer from "multer";
 import path from "path";
-import { addToHistory, changePassword, changeUsername, getProfile, getUserHistory, login, logout, register, getMeetingChat, deleteFromHistory, uploadFile } from "../controllers/user.controller.js";
+import { addToHistory, changePassword, changeUsername, getProfile, getUserHistory, login, logout, register, getMeetingChat, deleteFromHistory, uploadFile, scheduleMeeting, getScheduledMeetings } from "../controllers/user.controller.js";
 import { requireAuth } from "../middlewares/auth.middleware.js";
 import { validate } from "../middlewares/zod.middleware.js";
 import { registerSchema, loginSchema, changePasswordSchema, changeUsernameSchema } from "../validators/user.validation.js";
@@ -32,6 +32,8 @@ router.route("/get_all_activity").get(requireAuth, getUserHistory);
 router.route("/delete_from_activity/:id").delete(requireAuth, deleteFromHistory);
 router.route("/meeting_chat/:meetingCode").get(getMeetingChat);
 router.route("/upload_file").post(upload.single("file"), uploadFile);
+router.route("/schedule_meeting").post(requireAuth, scheduleMeeting);
+router.route("/scheduled_meetings").get(requireAuth, getScheduledMeetings);
 router.route("/logout").post(logout);
 
 export default router;

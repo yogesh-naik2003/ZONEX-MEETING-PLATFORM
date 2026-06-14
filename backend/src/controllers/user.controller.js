@@ -4,6 +4,7 @@ import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import { Meeting } from "../models/meeting.model.js";
 import { ChatMessage } from "../models/chat.model.js";
+import { ScheduledMeeting } from "../models/scheduledMeeting.model.js";
 const login = async (req, res) => {
 
     const { username, password } = req.body;
@@ -240,5 +241,34 @@ const uploadFile = async (req, res) => {
     }
 }
 
-export { login, register, getUserHistory, addToHistory, getProfile, changePassword, changeUsername, logout, getMeetingChat, deleteFromHistory, uploadFile }
+const scheduleMeeting = async (req, res) => {
+    const { title, description, date, meetingCode } = req.body;
+    if (!title || !date || !meetingCode) {
+        return res.status(httpStatus.BAD_REQUEST).json({ message: "Title, date, and meetingCode are required" });
+    }
+    try {
+        const newMeeting = new ScheduledMeeting({
+            user_id: req.user.username,
+            title,
+            description,
+            date,
+            meetingCode
+        });
+        await newMeeting.save();
+        return res.status(httpStatus.CREATED).json({ message: "Meeting scheduled successfully", meeting: newMeeting });
+    } catch (e) {
+        return res.status(500).json({ message: `Something went wrong ${e}` });
+    }
+}
+
+const getScheduledMeetings = async (req, res) => {
+    try {
+        const meetings = await ScheduledMeeting.find({ user_id: req.user.username }).sort({ date: 1 });
+        return res.status(httpStatus.OK).json(meetings);
+    } catch (e) {
+        return res.status(500).json({ message: `Something went wrong ${e}` });
+    }
+}
+
+export { login, register, getUserHistory, addToHistory, getProfile, changePassword, changeUsername, logout, getMeetingChat, deleteFromHistory, uploadFile, scheduleMeeting, getScheduledMeetings }
 

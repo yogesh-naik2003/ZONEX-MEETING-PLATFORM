@@ -162,9 +162,26 @@ export const AuthProvider = ({ children }) => {
             throw err;
         }
     }
+    const scheduleMeeting = async (data) => {
+        try {
+            let request = await client.post("/schedule_meeting", data);
+            return request.data;
+        } catch (err) {
+            throw err;
+        }
+    }
+
+    const getScheduledMeetings = async () => {
+        try {
+            let request = await client.get("/scheduled_meetings");
+            return request.data;
+        } catch (err) {
+            throw err;
+        }
+    }
 
     const data = {
-        userData, setUserData, addToUserHistory, getHistoryOfUser, deleteFromUserHistory, getUserProfile, changePassword, changeUsername, handleRegister, handleLogin, handleLogout
+        userData, setUserData, addToUserHistory, getHistoryOfUser, deleteFromUserHistory, getUserProfile, changePassword, changeUsername, handleRegister, handleLogin, handleLogout, scheduleMeeting, getScheduledMeetings
     }
 
     return (
